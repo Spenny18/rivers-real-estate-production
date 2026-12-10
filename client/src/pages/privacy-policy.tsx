@@ -16,7 +16,7 @@ export const PRIVACY_TITLE = "Privacy Policy | Rivers Real Estate";
 export const PRIVACY_DESCRIPTION =
   "How Spencer Rivers and Rivers Real Estate collect, use and protect your personal information — cookies, website activity, email tracking, and your choices.";
 
-const EFFECTIVE = "October 8, 2026";
+const EFFECTIVE = "December 10, 2026";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
@@ -62,12 +62,6 @@ const COOKIES: Array<{ name: string; by: string; purpose: string; lasts: string 
     by: "Google Analytics",
     purpose: "Anonymous, aggregate statistics about how the site is used.",
     lasts: "Up to 2 years",
-  },
-  {
-    name: "Follow Up Boss tracker",
-    by: "Follow Up Boss (our CRM)",
-    purpose: "Records page views for contacts in our CRM, like our own activity tracking.",
-    lasts: "Set by Follow Up Boss",
   },
 ];
 
@@ -253,7 +247,6 @@ export default function PrivacyPolicyPage() {
             <List
               items={[
                 <><strong className="text-foreground">Website hosting and backups</strong> — Fly.io (servers) and Cloudflare (encrypted backups).</>,
-                <><strong className="text-foreground">Customer relationship management</strong> — Follow Up Boss.</>,
                 <><strong className="text-foreground">Email delivery</strong> — Resend (alerts and newsletters) and Google Workspace (my own mailbox and calendar).</>,
                 <><strong className="text-foreground">Analytics</strong> — Google Analytics (aggregate site statistics).</>,
                 <><strong className="text-foreground">Maps and address lookup</strong> — Google Maps and OpenStreetMap, which receive the addresses you search and your IP address when maps load.</>,

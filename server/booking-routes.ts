@@ -34,7 +34,6 @@ import {
   buildBookingRescheduleHtml,
   type BookingEmailData,
 } from "./email";
-import { pushLeadToFollowUpBoss } from "./follow-up-boss";
 import { googleRedirectUri, publicOrigin, publicOriginConfigured } from "./origin";
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -337,16 +336,6 @@ export function registerBookingRoutes(
       html: buildBookingAgentNotificationHtml(emailData(synced, et, et.timezone)),
       replyTo: synced.email,
     }).catch((e) => console.warn("[booking] agent email failed:", e?.message));
-
-    pushLeadToFollowUpBoss({
-      name: synced.name,
-      email: synced.email,
-      phone: synced.phone ?? undefined,
-      message: `Booked ${et.name} for ${formatInZone(synced.startsAt, et.timezone)}.${
-        synced.notes ? ` Notes: ${synced.notes}` : ""
-      }`,
-      source: `Booking — ${et.name}`,
-    }).catch((e) => console.warn("[booking] FUB push failed:", e?.message));
 
     res.status(201).json(publicBooking(synced, et));
   });

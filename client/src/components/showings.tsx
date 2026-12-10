@@ -678,7 +678,7 @@ export function ShowingRow({ showing }: { showing: ShowingView }) {
   );
 }
 
-/** A Follow Up Boss appointment on the calendar: read-only, clearly marked. */
+/** An appointment imported from Follow Up Boss: read-only, clearly marked. */
 export function FubAppointmentRow({ appt }: { appt: FubAppointment }) {
   return (
     <Card className="border-dashed">
@@ -698,7 +698,7 @@ export function FubAppointmentRow({ appt }: { appt: FubAppointment }) {
           </div>
         )}
         {appt.body && <div className="text-xs text-muted-foreground mt-1 line-clamp-2">{appt.body}</div>}
-        <div className="text-[11px] text-muted-foreground mt-2">Read-only — edit in Follow Up Boss.</div>
+        <div className="text-[11px] text-muted-foreground mt-2">Imported from Follow Up Boss (read-only).</div>
       </CardContent>
     </Card>
   );

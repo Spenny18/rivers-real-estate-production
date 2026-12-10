@@ -45,7 +45,7 @@ const SOURCE_LABELS: Record<PrefillSource, string> = {
   deal: "from the deal",
   listing: "from the MLS® listing",
   agent: "your details",
-  contact: "from Follow Up Boss",
+  contact: "from the CRM contact",
   previous: "carried forward",
   auto: "automatic",
 };

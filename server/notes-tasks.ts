@@ -1,22 +1,18 @@
-// Notes and tasks, kept in the app, so neither needs Follow Up Boss.
+// Notes and tasks, kept in the app (Follow Up Boss has been cancelled).
 //
 // Both live in crm_activities beside the rest of a contact's history, with
-// uids the FUB sync never writes ("note:app:…", "task:app-task-…"), so the
-// sync can't overwrite or remove them.
+// uids of their own ("note:app:…", "task:app-task-…").
 //
 //   Notes   written on a contact; edited or deleted only if written here.
-//           Not sent to FUB: its sync would bring each one back as a second
-//           copy, and FUB is on its way out.
+//           Notes imported from FUB are kept as history.
 //   Tasks   a title, a due time, optionally a contact and a note. The app's
-//           own can be edited, completed and deleted. FUB's tasks (mirrored)
-//           can be completed here too: that's recorded in task_completions,
-//           which the sync re-applies so FUB can't reopen them, and sent to
-//           FUB (PUT /tasks/{id}) while it runs.
+//           own can be edited, completed and deleted. Tasks imported from FUB
+//           can be completed or reopened too. (task_completions is left from
+//           the FUB sync, which used it to keep those changes.)
 
 import { randomBytes } from "node:crypto";
 import { sqlite, storage } from "./storage";
 import { AGENT } from "./brand";
-import { fubConfigured, fubPut } from "./fub-client";
 
 sqlite.exec(`
   CREATE TABLE IF NOT EXISTS task_completions (
@@ -142,34 +138,7 @@ export function setTaskDone(uid: string, done: boolean): boolean {
   const a = activity(uid);
   if (!a || a.kind !== "task") return false;
   sqlite.prepare(`UPDATE crm_activities SET completed = ? WHERE uid = ?`).run(done ? 1 : 0, uid);
-  if (isAppTask(uid)) return true;
-  // FUB's: remember it, so the sync doesn't reopen it, and tell FUB.
-  sqlite
-    .prepare(
-      `INSERT INTO task_completions (uid, completed, at) VALUES (?, ?, ?)
-       ON CONFLICT(uid) DO UPDATE SET completed = excluded.completed, at = excluded.at, pushed_at = NULL, push_error = NULL`,
-    )
-    .run(uid, done ? 1 : 0, new Date().toISOString());
-  if (fubConfigured() && a.fub_id) {
-    fubPut(`/tasks/${encodeURIComponent(a.fub_id)}`, { isCompleted: done })
-      .then((r) =>
-        sqlite
-          .prepare(`UPDATE task_completions SET pushed_at = ?, push_error = ? WHERE uid = ?`)
-          .run(r.ok ? new Date().toISOString() : null, r.ok ? null : (r.error ?? `HTTP ${r.status}`).slice(0, 300), uid),
-      )
-      .catch((e) => console.warn(`[tasks] couldn't update FUB task ${a.fub_id}:`, e?.message ?? e));
-  }
   return true;
-}
-
-/** Re-apply completions made here after the sync rewrites FUB's tasks. */
-export function applyTaskCompletions(): number {
-  return sqlite
-    .prepare(
-      `UPDATE crm_activities SET completed = (SELECT t.completed FROM task_completions t WHERE t.uid = crm_activities.uid)
-       WHERE uid IN (SELECT uid FROM task_completions)`,
-    )
-    .run().changes;
 }
 
 export interface TaskRow {

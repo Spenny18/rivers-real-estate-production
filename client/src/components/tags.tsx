@@ -178,7 +178,7 @@ export function ManageTagsDialog({ onClose }: { onClose: () => void }) {
           <DialogTitle className="font-serif text-2xl">Tags</DialogTitle>
         </DialogHeader>
         <p className="text-[12.5px] text-muted-foreground -mt-2">
-          Every tag on your contacts, including the ones from Follow Up Boss. Renaming or deleting changes every contact that has it.
+          Every tag on your contacts, including the ones imported from Follow Up Boss. Renaming or deleting changes every contact that has it.
         </p>
         <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find a tag" className="h-9 rounded-sm" />
         {isLoading ? (

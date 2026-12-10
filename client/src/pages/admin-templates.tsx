@@ -1,5 +1,5 @@
-// Text and email templates (server/templates.ts): list, create, edit, delete,
-// and import from Follow Up Boss. Merge fields go in with "Insert field" and
+// Text and email templates (server/templates.ts): list, create, edit, delete
+// (including those imported from Follow Up Boss). Merge fields go in with "Insert field" and
 // are filled in for each contact when a template is sent from the Inbox.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Download, Loader2, Mail, MessageSquare, Plus, Search, Trash2 } from "lucide-react";
+import { Mail, MessageSquare, Plus, Search, Trash2 } from "lucide-react";
 import { apiErrorMessage, apiRequest } from "@/lib/queryClient";
 import { MergeFieldPicker, insertAtCursor } from "@/components/merge-field-picker";
 
@@ -42,11 +42,6 @@ export default function AdminTemplatesPage() {
     return n ? templates.filter((t) => `${t.name} ${t.subject ?? ""} ${t.body}`.toLowerCase().includes(n)) : templates;
   }, [templates, q]);
 
-  const importFub = useMutation({
-    mutationFn: async () => (await apiRequest("POST", "/api/admin/templates/import-fub")).json(),
-    onSuccess: refresh,
-  });
-  const imported = importFub.data as { email: number; text: number; withUnknownFields: number; error?: string } | undefined;
   const current = selected === NEW ? null : templates.find((t) => t.id === selected) ?? null;
 
   return (
@@ -63,23 +58,11 @@ export default function AdminTemplatesPage() {
             </p>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" className="rounded-sm" onClick={() => importFub.mutate()} disabled={importFub.isPending} data-testid="templates-import-fub">
-              {importFub.isPending ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Download className="w-4 h-4 mr-1.5" />}
-              Import from Follow Up Boss
-            </Button>
             <Button className="rounded-sm" onClick={() => setSelected(NEW)} data-testid="templates-new">
               <Plus className="w-4 h-4 mr-1" /> New {kind === "email" ? "email" : "text"} template
             </Button>
           </div>
         </div>
-        {importFub.isError && <p className="text-sm text-destructive">{apiErrorMessage(importFub.error)}</p>}
-        {imported && (
-          <p className="text-sm text-muted-foreground">
-            Imported {imported.email} email and {imported.text} text templates from Follow Up Boss (running it again updates them).
-            {imported.withUnknownFields > 0 && ` ${imported.withUnknownFields} use a merge field the app doesn't have; they're flagged below.`}
-            {imported.error && ` ${imported.error}`}
-          </p>
-        )}
 
         <div className="flex gap-1.5">
           {(["text", "email"] as Kind[]).map((k) => (
@@ -109,7 +92,7 @@ export default function AdminTemplatesPage() {
               <div className="max-h-[65vh] overflow-y-auto divide-y divide-border">
                 {isLoading && <div className="p-4 text-sm text-muted-foreground">Loading…</div>}
                 {!isLoading && shown.length === 0 && (
-                  <div className="p-4 text-sm text-muted-foreground">{q ? "No templates match." : "No templates yet. Create one, or import from Follow Up Boss."}</div>
+                  <div className="p-4 text-sm text-muted-foreground">{q ? "No templates match." : "No templates yet."}</div>
                 )}
                 {shown.map((t) => (
                   <button
@@ -234,8 +217,7 @@ function TemplateEditor({
         </div>
         {template?.source === "fub" && (
           <p className="text-[12px] text-muted-foreground">
-            Imported from Follow Up Boss{template.hasHtml ? " (its designed layout is kept; this is the plain-text version used in the Inbox)" : ""}. Edits here stay
-            here; importing again would overwrite them.
+            Imported from Follow Up Boss{template.hasHtml ? " (its designed layout is kept; this is the plain-text version used in the Inbox)" : ""}.
           </p>
         )}
         {template && template.unknownFields.length > 0 && (

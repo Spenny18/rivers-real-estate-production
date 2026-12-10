@@ -14,11 +14,8 @@
 // Who gets enrolled.
 //   - new_lead: optionally only buyers or only sellers (leadTypeFor), and
 //     optionally only some sources. Every lead the app creates (forms, bookings, lead emails) —
-//     via onLeadCreated in contacts.ts — and every contact the Follow Up Boss
-//     sync brings in that was created after the plan was switched on, so
-//     leads that only reach FUB (ReferralExchange, the WordPress site) count.
-//     Each contact fires once, ever (automation_fired), which also survives
-//     contacts.ts folding the app's copy of a person into FUB's.
+//     via onLeadCreated in contacts.ts. Each contact fires once, ever
+//     (automation_fired).
 //   - tag_added: when a plan (or the admin) adds that tag.
 //   - manual: added by hand on the Automations page.
 //
@@ -28,8 +25,7 @@
 // logged (automation_steps) and shown on the plan's activity.
 //
 // Tags and tasks added here are the app's own (contact_tags, and crm_activities
-// rows with an "app-task" uid): the FUB sync rewrites FUB's own tags and tasks
-// and would otherwise erase them.
+// rows with an "app-task" uid), kept apart from those imported from Follow Up Boss.
 
 import { randomBytes } from "node:crypto";
 import { sqlite, storage } from "./storage";
@@ -92,7 +88,7 @@ sqlite.exec(`
     fired_at TEXT NOT NULL
   );
 
-  -- Tags the app adds; FUB's own tags stay in crm_contacts.tags.
+  -- Tags the app adds; tags imported from FUB stay in crm_contacts.tags.
   CREATE TABLE IF NOT EXISTS contact_tags (
     contact_fub_id TEXT NOT NULL,
     tag TEXT NOT NULL,
@@ -289,7 +285,7 @@ export function appTags(contactId: string): string[] {
   return (sqlite.prepare(`SELECT tag FROM contact_tags WHERE contact_fub_id = ? ORDER BY tag`).all(contactId) as Array<{ tag: string }>).map((r) => r.tag);
 }
 
-/** FUB's tags and the app's, together. */
+/** Imported (FUB) tags and the app's, together. */
 export function allTags(contactId: string): string[] {
   const c = storage.getCrmContact(contactId);
   let fub: string[] = [];
@@ -443,29 +439,6 @@ export function onNewLead(lead: { id: number; source: string; message?: string |
   const property = lead.message?.match(/^About:\s*(.+)$/m)?.[1]?.trim() ?? null;
   const leadType = leadTypeFor(lead.source, lead.message);
   fireNewLead(contactId, lead.source, { leadId: lead.id, context: { property, source: lead.source, leadType } });
-}
-
-/**
- * After a Follow Up Boss contacts sync: anyone FUB created since a new-lead
- * plan was switched on, who hasn't already fired (as an app lead, before
- * being folded into FUB's copy), starts it.
- */
-export function onContactsSynced() {
-  const plans = listAutomations().filter((a) => a.mode !== "off" && a.trigger.type === "new_lead" && a.enabledAt);
-  if (plans.length === 0) return;
-  const since = plans.map((a) => a.enabledAt!).sort()[0];
-  const rows = sqlite
-    .prepare(
-      `SELECT fub_id AS id, source FROM crm_contacts
-       WHERE fub_created_at >= ? AND fub_id NOT LIKE 'app-%'
-         AND fub_id NOT IN (SELECT contact_fub_id FROM automation_fired)`,
-    )
-    .all(since) as Array<{ id: string; source: string | null }>;
-  for (const r of rows) {
-    if (!markFired(r.id)) continue;
-    const created = (sqlite.prepare(`SELECT fub_created_at AS t FROM crm_contacts WHERE fub_id = ?`).get(r.id) as { t: string }).t;
-    fireNewLead(r.id, r.source ?? "", { context: { source: r.source, leadType: leadTypeFor(r.source) } }, created);
-  }
 }
 
 function markFired(contactId: string): boolean {

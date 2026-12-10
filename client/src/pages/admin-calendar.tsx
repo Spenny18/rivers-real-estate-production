@@ -190,7 +190,7 @@ export default function AdminCalendarPage() {
 
         <label className="inline-flex items-center gap-2 text-[12px] text-muted-foreground mb-3 cursor-pointer">
           <input type="checkbox" checked={showFub} onChange={(e) => setShowFub(e.target.checked)} />
-          Show Follow Up Boss appointments ({fubAppts.length} this view, read-only)
+          Show appointments imported from Follow Up Boss ({fubAppts.length} this view, read-only)
         </label>
 
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-6">

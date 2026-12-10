@@ -189,9 +189,8 @@ export function registerShowingRoutes(app: Express, deps: { requireAuth: Middlew
   });
 
   /**
-   * Follow Up Boss appointments from the hourly CRM mirror, so showings still
-   * booked there are visible on the calendar while scheduling moves here.
-   * Read-only: they're edited in FUB until it's switched off.
+   * Appointments imported from Follow Up Boss before it was cancelled, shown
+   * on the calendar for reference. Read-only.
    */
   app.get("/api/admin/calendar/fub-appointments", requireAuth, (req, res) => {
     const from = Date.parse(String(req.query.from ?? "")) || Date.now() - 45 * 86_400_000;

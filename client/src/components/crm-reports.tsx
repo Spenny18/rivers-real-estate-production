@@ -119,7 +119,7 @@ export function CrmReports({ onOpenContact }: { onOpenContact: (id: string) => v
             </Card>
             <Card>
               <CardContent className="p-4">
-                <Heading note="Both directions, everything on the business line and Follow Up Boss">CONVERSATIONS</Heading>
+                <Heading note="Both directions: the business line, email, and history imported from Follow Up Boss">CONVERSATIONS</Heading>
                 <table className="w-full text-[13px]">
                   <thead>
                     <tr className="text-muted-foreground text-[12px]">

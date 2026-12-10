@@ -4,13 +4,12 @@
 // lists.
 //
 // Where a tag lives. A contact's tags are the union of two stores:
-//   - crm_contacts.tags: Follow Up Boss's tags, mirrored by the sync (and the
-//     tags a contact created in the app started with);
+//   - crm_contacts.tags: tags imported from Follow Up Boss (and the tags a
+//     contact created in the app started with);
 //   - contact_tags: tags added in the app (automations.ts).
-// Everything new goes into contact_tags, which the FUB sync never touches, so
-// tags keep working once FUB is gone. Removing or renaming a tag that came
-// from FUB rewrites crm_contacts.tags through contact-edits.ts, which records
-// the edit so the sync can't put the old tag back while FUB still runs.
+// Everything new goes into contact_tags. Tags imported from Follow Up Boss
+// (now cancelled) stay in crm_contacts.tags; removing or renaming one
+// rewrites that column through contact-edits.ts.
 //
 // Adding a tag goes through automations.addTag, so "tag added" automations
 // fire as they would for a single contact.
@@ -96,7 +95,7 @@ export function untagContacts(contactIds: string[], tags: string[]): number {
       for (const t of Array.from(drop)) delApp.run(id, t);
       const fub = fubTags(id);
       const kept = fub.filter((t) => !drop.has(t.trim().toLowerCase()));
-      if (kept.length !== fub.length) editContact(id, { tags: kept }, { push: false });
+      if (kept.length !== fub.length) editContact(id, { tags: kept });
       const after = new Set(allTags(id).map((t) => t.toLowerCase()));
       removed += Array.from(before).filter((t) => !after.has(t)).length;
     }
@@ -147,7 +146,7 @@ export function renameTag(from: string, to: string): number {
           const v = x.trim().toLowerCase() === f.toLowerCase() ? target : x;
           if (!next.some((n) => n.toLowerCase() === v.toLowerCase())) next.push(v);
         }
-        editContact(id, { tags: next }, { push: false });
+        editContact(id, { tags: next });
       }
     }
     // A contact with the tag in both stores now has it twice; keep one.

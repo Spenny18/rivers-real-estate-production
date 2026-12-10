@@ -4,8 +4,8 @@
 // The set mirrors Follow Up Boss's (Contact, Company, Agent, Sender, Property,
 // Last viewed, Lead source, Other, Tour, Custom), with the app's own data
 // behind each. Custom fields come from two places:
-//   - Follow Up Boss's custom fields — names and labels kept in custom_fields
-//     (synced, so they outlive FUB), values in the contact's synced `raw`;
+//   - Follow Up Boss's custom fields, imported before FUB was cancelled —
+//     names and labels in custom_fields, values in the contact's imported `raw`;
 //   - fields added in the app (Automations → Insert field → Custom fields),
 //     values set on the contact in the Inbox.
 // An app value wins over FUB's when both exist.
@@ -17,7 +17,6 @@
 import { sqlite, storage } from "./storage";
 import { AGENT } from "./brand";
 import { publicOrigin } from "./origin";
-import { fubConfigured, fubGet } from "./fub-client";
 import { findListingByAddress, resolveShowingListing } from "./showings";
 import { tidyAddress } from "./listing-card";
 
@@ -126,30 +125,11 @@ export function addCustomField(label: string, type = "text"): { key: string } | 
   return { key };
 }
 
-/** Removes a field added in the app (FUB's come back on the next sync, so they can't be). */
+/** Removes a field added in the app. Those imported from Follow Up Boss stay: their values live only in the imported record. */
 export function deleteCustomField(key: string): boolean {
   const n = sqlite.prepare(`DELETE FROM custom_fields WHERE key = ? AND source = 'app'`).run(key).changes;
   if (n) sqlite.prepare(`DELETE FROM contact_field_values WHERE key = ?`).run(key);
   return n > 0;
-}
-
-let lastFubFieldSync = 0;
-
-/** Copy Follow Up Boss's custom field names and labels (hourly at most). */
-export async function syncFubCustomFields(force = false): Promise<number> {
-  if (!fubConfigured() || (!force && Date.now() - lastFubFieldSync < 55 * 60_000)) return 0;
-  lastFubFieldSync = Date.now();
-  const r = await fubGet<any>("/customFields", { limit: 100 });
-  if (!r.ok) return 0;
-  const list: Array<{ name: string; label: string; type?: string }> = r.data?.customfields ?? r.data?.customFields ?? [];
-  const upsert = sqlite.prepare(
-    `INSERT INTO custom_fields (key, label, type, source, fub_name, created_at) VALUES (?, ?, ?, 'fub', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET label = excluded.label, type = excluded.type, fub_name = excluded.fub_name
-     WHERE custom_fields.source = 'fub'`,
-  );
-  const now = new Date().toISOString();
-  for (const f of list) if (f?.name && f?.label) upsert.run(customKeyFor(f.label), f.label, f.type ?? "text", f.name, now);
-  return list.length;
 }
 
 export function setContactField(contactId: string, key: string, value: string | null) {

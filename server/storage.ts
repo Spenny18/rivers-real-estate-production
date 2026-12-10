@@ -636,9 +636,9 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status, starts_at);
   CREATE INDEX IF NOT EXISTS idx_bookings_event_type ON bookings(event_type_id, starts_at);
 
-  -- CRM mirror of the Follow Up Boss account, refreshed hourly. Every table
-  -- keeps the untouched payload in a raw column, so a normalized column that
-  -- mapped to the wrong field can be re-derived without re-pulling the API.
+  -- The CRM. Began as a mirror of the Follow Up Boss account (now cancelled;
+  -- nothing syncs any more). Imported rows keep FUB's untouched payload in a
+  -- raw column; rows the app creates use "app-" ids.
   CREATE TABLE IF NOT EXISTS crm_contacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fub_id TEXT NOT NULL UNIQUE,
@@ -801,8 +801,8 @@ sqlite.exec(`
   -- The monthly newsletter: who gets it, each month's issue, and what was sent.
   --
   -- Subscribers are their own list rather than a flag on crm_contacts, because
-  -- the CRM mirror is overwritten by every Follow Up Boss sync and a consent
-  -- record must not be. Status only ever moves away from "subscribed" by the
+  -- a consent record must stand on its own (the CRM was once overwritten by
+  -- every Follow Up Boss sync). Status only ever moves away from "subscribed" by the
   -- person's own action (the unsubscribe link), a bounce or complaint from
   -- the mail provider, or Spencer in the admin — an import never re-subscribes
   -- someone who left.
@@ -4305,12 +4305,10 @@ export class DatabaseStorage implements IStorage {
     ).length;
   }
 
-  // ---- CRM mirror (Follow Up Boss) ---------------------------------------
+  // ---- CRM (imported from Follow Up Boss, now kept by the app) --------------
   //
-  // Upserts are keyed on FUB's own id so a re-sync updates in place rather
-  // than duplicating, and are batched in one transaction per resource: a
-  // people sync can be thousands of rows, and committing each individually
-  // makes an hourly cron visibly slow.
+  // Upserts are keyed on the row's id (FUB's for imported rows) so writing a
+  // row again updates it in place, batched in one transaction.
 
   /** Generic upsert-by-fub_id. Returns how many rows were new vs. changed. */
   private upsertByFubId(

@@ -128,7 +128,7 @@ export function MergeFieldPicker({
   );
 }
 
-/** Add and remove custom fields. Follow Up Boss's are listed but managed in Follow Up Boss. */
+/** Add and remove custom fields. Those imported from Follow Up Boss are listed and kept. */
 export function CustomFieldsDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const { data } = useMergeFields();
@@ -183,7 +183,7 @@ export function CustomFieldsDialog({ onClose }: { onClose: () => void }) {
                 <div className="truncate">{f.label}</div>
                 <div className="text-[11px] text-muted-foreground font-mono truncate">{`{${f.key}}`}</div>
               </div>
-              <span className="text-[11px] text-muted-foreground shrink-0">{f.source === "fub" ? "Follow Up Boss" : f.type}</span>
+              <span className="text-[11px] text-muted-foreground shrink-0">{f.source === "fub" ? "Imported from Follow Up Boss" : f.type}</span>
               {f.source === "app" && (
                 <button type="button" onClick={() => remove.mutate(f.key)} aria-label={`Remove ${f.label}`} className="text-muted-foreground hover:text-destructive">
                   <Trash2 className="h-3.5 w-3.5" />

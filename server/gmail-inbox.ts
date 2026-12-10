@@ -1,10 +1,9 @@
 // Email for the Inbox (/admin/inbox): every message between Spencer's Gmail
 // and a CRM contact, both directions, read straight from Gmail.
 //
-// Follow Up Boss's API won't list emails account-wide (see mapEmail in
-// fub-sync.ts, which has nothing to feed it), so before this the app only
-// knew about emails it had sent itself. This polls the mailbox with the
-// read-only Google connection the deal inbox already uses.
+// Follow Up Boss's API never listed emails account-wide, so before this the
+// app only knew about emails it had sent itself. This polls the mailbox with
+// the read-only Google connection the deal inbox already uses.
 //
 // Privacy by construction: a message is fetched in full and stored only when
 // its other party is a CRM contact. Everything else is recorded as "seen" by

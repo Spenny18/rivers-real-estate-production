@@ -5,9 +5,9 @@
 //
 // Nothing here is a new store of record. It reads what's already kept:
 //   emails       inbox_emails (server/gmail-inbox.ts), plus CRM-sent emails
-//   texts        crm_activities kind=text (FUB's, synced per contact, and the
+//   texts        crm_activities kind=text (imported from FUB, and the
 //                business line's, logged by server/sms.ts)
-//   calls, notes crm_activities (the Follow Up Boss mirror)
+//   calls, notes crm_activities (imported from Follow Up Boss, and the app's own)
 //   activity     web_events / tracked_emails (server/tracking.ts)
 //   saved homes  account_favorites / saved_searches (the client portal)
 //   showings     tours (server/showings.ts)

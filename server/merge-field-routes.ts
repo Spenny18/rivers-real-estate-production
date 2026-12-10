@@ -17,7 +17,6 @@ import {
   mergeFieldCatalog,
   renderMerge,
   setContactField,
-  syncFubCustomFields,
   unknownFields,
 } from "./merge-fields";
 
@@ -26,10 +25,7 @@ type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 export function registerMergeFieldRoutes(app: Express, deps: { requireAuth: Middleware }) {
   const { requireAuth } = deps;
 
-  app.get("/api/admin/merge-fields", requireAuth, async (_req, res) => {
-    // First visit after a deploy: pick up Follow Up Boss's custom fields now
-    // rather than waiting for the next hourly sync.
-    if (!customFields().some((f) => f.source === "fub")) await syncFubCustomFields(true).catch(() => 0);
+  app.get("/api/admin/merge-fields", requireAuth, (_req, res) => {
     res.json({ fields: mergeFieldCatalog(), custom: customFields() });
   });
 
@@ -41,7 +37,7 @@ export function registerMergeFieldRoutes(app: Express, deps: { requireAuth: Midd
 
   app.delete("/api/admin/custom-fields/:key", requireAuth, (req, res) => {
     if (!deleteCustomField(String(req.params.key))) {
-      return res.status(400).json({ message: "Only fields added here can be removed; Follow Up Boss's come from its settings." });
+      return res.status(400).json({ message: "Only fields added here can be removed; those imported from Follow Up Boss are kept." });
     }
     res.json({ ok: true, custom: customFields() });
   });

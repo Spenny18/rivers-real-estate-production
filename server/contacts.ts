@@ -1,10 +1,9 @@
-// Contacts the app owns, so new leads don't depend on Follow Up Boss.
+// Contacts. The app is the CRM: Follow Up Boss has been cancelled.
 //
 // crm_contacts began as a mirror of FUB people, keyed by FUB's id, and
 // everything downstream — the inbox, showings, tracking, deals — hangs off
-// that key. Native contacts live in the same table with an "app-" id, so all
-// of it works for them unchanged, and the FUB sync (which only ever writes
-// rows by FUB id) can't overwrite them.
+// that key. The people imported from FUB keep those ids; contacts created
+// since live in the same table with an "app-" id, so all of it works for both.
 //
 // Where they come from:
 //   - every new lead (any website form, a booking, a portal sign-up): matched
@@ -13,11 +12,9 @@
 //     without remembering to call anything.
 //   - by hand, from the CRM.
 //
-// While FUB is still running, a lead is also pushed there, and its person
-// comes back on the next sync with a FUB id. reconcileNativeContacts() then
-// folds the app's copy into FUB's — moving its texts, emails, showings,
-// tracking and deals across — so there's one contact, not two. Once FUB is
-// switched off nothing comes back, and the app's contact is simply the contact.
+// While FUB ran, a lead was also pushed there and came back on the next sync
+// with a FUB id, and the app's copy was folded into FUB's (mergeContactInto).
+// Nothing comes back any more: the app's contact is simply the contact.
 
 import { randomBytes } from "node:crypto";
 import { sqlite, storage } from "./storage";
@@ -103,7 +100,7 @@ export function createNativeContact(input: NewContact) {
   return storage.getCrmContact(id)!;
 }
 
-/** Edit a contact the app owns. FUB's are read-only here: the next sync would undo the change. */
+/** Edit a contact the app created. Imported ones are edited through contact-edits.ts, which records the edit. */
 export function updateNativeContact(id: string, patch: Partial<NewContact>) {
   const existing = storage.getCrmContact(id);
   if (!existing || !isNativeContact(id)) return null;
@@ -133,20 +130,28 @@ export function updateNativeContact(id: string, patch: Partial<NewContact>) {
 
 /**
  * A lead just arrived: make sure there's a contact for it. Returns the
- * contact's id and whether it was new. Fills in a native contact's missing
- * phone or name from the lead; FUB's contacts are left to FUB.
+ * contact's id and whether it was new. Fills in the contact's missing phone
+ * or name from the lead, whether the app created it or it came from FUB.
  */
 export function ensureContactForLead(lead: Pick<Lead, "name" | "email" | "phone" | "source">): { id: string; created: boolean } | null {
   if (!cleanEmail(lead.email) && !last10(lead.phone)) return null;
   const existing = findContact(lead.email, lead.phone);
   if (existing) {
+    const c = storage.getCrmContact(existing)!;
     if (isNativeContact(existing)) {
-      const c = storage.getCrmContact(existing)!;
       if ((!c.phone && lead.phone) || (!c.name && lead.name)) {
         updateNativeContact(existing, { phone: c.phone || lead.phone, name: c.name || lead.name });
       }
-      sqlite.prepare(`UPDATE crm_contacts SET last_activity_at = ?, fub_updated_at = ? WHERE fub_id = ?`).run(new Date().toISOString(), new Date().toISOString(), existing);
+    } else {
+      // Imported from FUB: only fill blanks, never overwrite what's there.
+      if (!c.phone && lead.phone?.trim()) sqlite.prepare(`UPDATE crm_contacts SET phone = ? WHERE fub_id = ?`).run(lead.phone.trim(), existing);
+      if (!c.name?.trim() && lead.name?.trim()) {
+        const { first, last } = splitName(lead.name.trim());
+        sqlite.prepare(`UPDATE crm_contacts SET name = ?, first_name = ?, last_name = ? WHERE fub_id = ?`).run(lead.name.trim(), first, last, existing);
+      }
     }
+    const now = new Date().toISOString();
+    sqlite.prepare(`UPDATE crm_contacts SET last_activity_at = ?, fub_updated_at = ? WHERE fub_id = ?`).run(now, now, existing);
     return { id: existing, created: false };
   }
   const c = createNativeContact({
@@ -159,7 +164,7 @@ export function ensureContactForLead(lead: Pick<Lead, "name" | "email" | "phone"
   return { id: c.fubId, created: true };
 }
 
-// ---- Folding the app's copy into FUB's -------------------------------------------------
+// ---- Merging two contacts into one ---------------------------------------------------
 
 /** Every column outside crm_contacts that names a contact. */
 const CONTACT_REFERENCES: Array<[table: string, column: string]> = [
@@ -201,41 +206,6 @@ export function mergeContactInto(fromId: string, toId: string) {
     sqlite.prepare(`DELETE FROM crm_contacts WHERE fub_id = ?`).run(fromId);
   });
   tx();
-}
-
-/**
- * After a FUB contacts sync: any app contact FUB now also has (same email, or
- * same phone when there's no email) is folded into FUB's copy.
- */
-export function reconcileNativeContacts(): number {
-  const natives = sqlite
-    .prepare(`SELECT fub_id AS id, email, phone FROM crm_contacts WHERE fub_id LIKE '${NATIVE_PREFIX}%'`)
-    .all() as Array<{ id: string; email: string | null; phone: string | null }>;
-  if (natives.length === 0) return 0;
-  let merged = 0;
-  for (const n of natives) {
-    const e = cleanEmail(n.email);
-    let target: string | undefined;
-    if (e) {
-      target = (
-        sqlite.prepare(`SELECT fub_id AS id FROM crm_contacts WHERE lower(trim(email)) = ? AND fub_id NOT LIKE '${NATIVE_PREFIX}%' LIMIT 1`).get(e) as
-          | { id: string }
-          | undefined
-      )?.id;
-    } else if (last10(n.phone)) {
-      const p = last10(n.phone);
-      const rows = sqlite
-        .prepare(`SELECT fub_id AS id, phone FROM crm_contacts WHERE phone IS NOT NULL AND fub_id NOT LIKE '${NATIVE_PREFIX}%'`)
-        .all() as Array<{ id: string; phone: string }>;
-      target = rows.find((r) => last10(r.phone) === p)?.id;
-    }
-    if (target) {
-      mergeContactInto(n.id, target);
-      merged++;
-    }
-  }
-  if (merged) console.log(`[contacts] folded ${merged} app contact${merged === 1 ? "" : "s"} into their Follow Up Boss copies`);
-  return merged;
 }
 
 // Every lead the app creates gets a contact, and starts any new-lead

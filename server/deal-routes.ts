@@ -86,7 +86,7 @@ import { publicOrigin } from "./origin";
 import { backupStatus, queueDocumentsBackup, runBackup } from "./backup";
 import { AGENT } from "./brand";
 import { inboxStatus, pollDealInbox, recentInboundForDeal } from "./deal-inbox";
-import { FUB_PERSON_URL, noteOnFub } from "./deal-fub";
+import { CONTACT_URL, noteOnContact } from "./deal-notes";
 import { coContactIds, contactAddress, dealClients } from "./form-templates";
 import { normalizeMlsNumber, resolveShowingListing } from "./showings";
 
@@ -258,7 +258,7 @@ function dealView(d: Deal) {
     notes: d.notes,
     crmContactFubId: d.crmContactFubId,
     crmContact: contact
-      ? { fubId: contact.fubId, name: contact.name, email: contact.email, phone: contact.phone, address: contactAddress(contact), stage: contact.stage, url: FUB_PERSON_URL(contact.fubId) }
+      ? { fubId: contact.fubId, name: contact.name, email: contact.email, phone: contact.phone, address: contactAddress(contact), stage: contact.stage, url: CONTACT_URL(contact.fubId) }
       : null,
     crmDealFubId: d.crmDealFubId,
     listing: (() => {
@@ -271,7 +271,7 @@ function dealView(d: Deal) {
     coContacts: coContactIds(d)
       .map((id) => storage.getCrmContact(id))
       .filter((c): c is NonNullable<typeof c> => !!c)
-      .map((c) => ({ fubId: c.fubId, name: c.name, email: c.email, phone: c.phone, address: contactAddress(c), stage: c.stage, url: FUB_PERSON_URL(c.fubId) })),
+      .map((c) => ({ fubId: c.fubId, name: c.name, email: c.email, phone: c.phone, address: contactAddress(c), stage: c.stage, url: CONTACT_URL(c.fubId) })),
     /** Everyone forms fill as buyers (or sellers), in order — includes people on the linked FUB deal. */
     clients: dealClients(d).map((c) => ({ fubId: c.fubId, name: c.name, email: c.email })),
     inboxAddress: dealInboxAddress(d),
@@ -468,7 +468,7 @@ async function buildFinal(documentId: number): Promise<Bundle> {
     if (!r.ok) console.error(`[esign] signed copy to ${s.email} failed:`, r.error);
   }
   await notifyAgent(b, "completed");
-  void noteOnFub(
+  noteOnContact(
     b.deal,
     `Signed: ${b.document.title}`,
     `${b.document.title} was signed by all parties (${b.signers.map((s) => s.name).join(", ")}) on ${new Date(completedAt).toLocaleString("en-CA", { timeZone: "America/Edmonton" })}.\nDeal: ${b.deal.title}${b.deal.address ? ` — ${b.deal.address}` : ""}\nSigned file SHA-256: ${signedSha256}\n${origin}/admin/deals/${b.deal.id}/documents/${b.document.id}`,
@@ -817,7 +817,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     res.status(result.ok ? 200 : 502).json({ message: result.error ?? undefined, result, status: inboxStatus() });
   });
 
-  /** FUB deals for a contact, from the mirror — for the deal page's picker. */
+  /** Deals imported from FUB for a contact — for the deal page's picker. */
   app.get("/api/admin/crm-deals", requireAuth, (req, res) => {
     const contactFubId = typeof req.query.contactFubId === "string" ? req.query.contactFubId : "";
     if (!contactFubId) return res.json([]);
@@ -1239,7 +1239,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     addEventFromReq(b.document.id, "declined", { signerId: signer.id, req, detail: reason });
     const fresh = loadBundle(b.document.id)!;
     void notifyAgent(fresh, "declined", fresh.signers.find((s) => s.id === signer.id));
-    void noteOnFub(fresh.deal, `Declined: ${fresh.document.title}`, `${signer.name} declined to sign ${fresh.document.title}.${reason ? ` Reason: ${reason}` : ""}`);
+    noteOnContact(fresh.deal, `Declined: ${fresh.document.title}`, `${signer.name} declined to sign ${fresh.document.title}.${reason ? ` Reason: ${reason}` : ""}`);
     touchDeal(b.deal.id, {});
     const out = bySignerToken(String(req.params.token))!;
     res.json(signerPageView(out.b, out.signer));
@@ -1355,7 +1355,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     });
     if (!sendResult.ok) console.error("[esign] envelope agent notice failed:", sendResult.error);
     const people = recipientsOf(env.id).map((r) => r.name).join(", ");
-    void noteOnFub(
+    noteOnContact(
       deal,
       `Signed: ${env.title}`,
       `All ${bundles.length} document(s) in ${env.title} were signed by ${people}.\n` +
@@ -1437,7 +1437,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
       cc: "",
     });
     if (!r.ok) console.error("[esign] envelope agent notice failed:", r.error);
-    void noteOnFub(deal, `Declined: ${env.title}`, `${who ?? email} declined to sign ${env.title}.${reason ? ` Reason: ${reason}` : ""}`);
+    noteOnContact(deal, `Declined: ${env.title}`, `${who ?? email} declined to sign ${env.title}.${reason ? ` Reason: ${reason}` : ""}`);
     touchDeal(deal.id, {});
   }
 

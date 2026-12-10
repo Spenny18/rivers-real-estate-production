@@ -115,7 +115,6 @@ interface ContactData {
   };
   thread: ThreadItem[];
   replySubject: string | null;
-  fubTexts: { ok: boolean; error?: string };
   panel: {
     engagement: {
       summary: {
@@ -422,11 +421,6 @@ function Conversation({ fubId, status, onBack }: { fubId: string; status?: Inbox
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 bg-secondary/20" data-testid="inbox-thread">
-          {!data.fubTexts.ok && (
-            <div className="text-[12px] text-muted-foreground border-l-2 border-border pl-3">
-              Couldn't fetch this contact's Follow Up Boss texts just now. {data.fubTexts.error}
-            </div>
-          )}
           {items.length === 0 && <div className="text-[13px] text-muted-foreground">No messages yet. Start the conversation below.</div>}
           {items.map((x) => (x.type === "msg" ? <Message key={x.item.id} item={x.item} /> : <ActivityLine key={`a${x.event.id}`} event={x.event} />))}
           <div ref={bottom} />

@@ -36,24 +36,6 @@
       gtag("js", new Date());
       gtag("config", "G-TDK5S696RM");
     </script>
-    <!-- Follow Up Boss Widget Tracker (pixel). Initialises the tracker and
-         fires the first pageview. SPA route changes are tracked separately
-         in client/src/App.tsx via the usePageviewTracker hook. -->
-    <script>
-      (function (w, i, d, g, e, t) {
-        w["WidgetTrackerObject"] = g;
-        (w[g] = w[g] || function () { (w[g].q = w[g].q || []).push(arguments); }),
-          (w[g].ds = 1 * new Date());
-        (e = "script"),
-          (t = d.createElement(e)),
-          (e = d.getElementsByTagName(e)[0]);
-        t.async = 1;
-        t.src = i;
-        e.parentNode.insertBefore(t, e);
-      })(window, "https://widgetbe.com/agent", document, "widgetTracker");
-      window.widgetTracker("create", "WT-GFURXFCK");
-      window.widgetTracker("send", "pageview");
-    </script>
   </head>
   <body>
     <div id="root"></div>
