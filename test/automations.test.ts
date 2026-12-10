@@ -172,7 +172,7 @@ test("turning a plan off stops everyone in it and clears their pending messages"
   assert.equal(auto.listPending().filter((p) => p.runId === runId).length, 0);
 });
 
-test("folding the app's copy of a person into FUB's carries their plans and tags", async () => {
+test("merging one contact into another carries their plans and tags", async () => {
   const a = auto.createAutomation({ name: "Fold", steps: [{ id: "w", type: "wait", amount: 1, unit: "days" }] });
   auto.updateAutomation(a.id, { mode: "auto" });
   const appId = person({ email: "fold@example.com" });
@@ -180,7 +180,7 @@ test("folding the app's copy of a person into FUB's carries their plans and tags
   auto.enroll(auto.getAutomation(a.id)!, appId);
   await settle();
   storage.upsertCrmContacts([{ fubId: "9001", name: "Pat Fold", email: "fold@example.com", tags: "[]", raw: "{}", syncedAt: new Date().toISOString() }]);
-  contacts.reconcileNativeContacts();
+  contacts.mergeContactInto(appId, "9001");
   assert.deepEqual(auto.appTags("9001"), ["Kept"]);
   assert.equal((auto.runsFor({ contactId: "9001" }) as any[]).length, 1);
 });

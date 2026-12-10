@@ -230,8 +230,8 @@ signature boxes (`/admin/forms/:id`):
 *New from form* on a deal opens the review screen
 (`/admin/deals/:id/forms/:templateId`). The server pre-fills what it knows
 (`prefillForDeal` in `server/form-templates.ts`): the deal and its listing in
-the Pillar 9 mirror (matched by MLS® number), the linked Follow Up Boss
-person or website lead as the first buyer (first seller on a listing deal),
+the Pillar 9 mirror (matched by MLS® number), the linked CRM contact
+or website lead as the first buyer (first seller on a listing deal),
 the agent's details, and — for the counter-offer or the amendment — every
 answer typed on the previous form for this deal, with live data refreshed on
 top. The agent checks the parties, fills the rest against a live preview and
@@ -308,13 +308,13 @@ portal user's address (drafts never appear): the private signing link, who
 else is signing, and the signed copy once complete. The dashboard card counts
 what is waiting on them.
 
-### Follow Up Boss
+### CRM contact
 
-A deal can be linked to a FUB person (searched in the CRM mirror) and one of
-their FUB deals, and to a website lead. This is the one place the app writes
-to FUB on its own: when a document completes or a party declines, a note is
-posted on the linked person (`server/deal-fub.ts`), so the CRM timeline shows
-it without anyone retyping. Needs `FUB_API_KEY`; silently skipped otherwise.
+A deal can be linked to a CRM contact (and co-buyers or co-sellers), to a
+deal imported from Follow Up Boss if the contact has one, and to a website
+lead. When a document completes or a party declines, a note is added to the
+linked contact's history in the CRM (`server/deal-notes.ts`), so the timeline
+shows it without anyone retyping.
 
 ### Offsite backup (required before contracts go in)
 
@@ -344,57 +344,44 @@ npx tsx script/restore-backup.ts db <object-key> ./rivers.sqlite     # then copy
 npx tsx script/restore-backup.ts documents ./documents               # rebuilds DOCUMENTS_ROOT
 ```
 
-## CRM mirror (Follow Up Boss)
+## CRM
 
-`/admin/crm` shows the Follow Up Boss account — people, deals, pipelines,
-calls, texts, events and tasks — read from a **local mirror** refreshed hourly,
-not from a live API call per page view. That keeps the page fast and keeps it
-rendering when FUB is unreachable.
+`/admin/crm` is the app's own CRM: contacts, notes, tasks, smart lists,
+tags, reports and the full history of calls, texts and emails. New website
+leads, bookings, portal sign-ups and lead-source emails become contacts on
+their own (`server/contacts.ts`).
 
-It is read-only by design. Edits still happen in Follow Up Boss and appear
-here on the next sync; the only write path to FUB remains the existing
-inquiry push in `server/follow-up-boss.ts`.
+### Follow Up Boss has been cancelled
 
-- **`server/fub-client.ts`** — the read client. HTTP Basic with the API key as
-  username and an empty password (FUB's convention). Pages through
-  collections, retries 429s honouring `Retry-After`, and treats 401/403 as
-  terminal rather than retrying a permission problem.
-- **`server/fub-sync.ts`** — maps payloads into the mirror and drives the
-  hourly cron. Each resource syncs independently, so a resource the account's
-  plan doesn't include can 403 without stopping the rest.
-- **`server/crm-routes.ts`** — `/api/admin/crm/*`, all behind `requireAuth`.
-- **Tables** — `crm_contacts`, `crm_deals`, `crm_pipelines`, `crm_stages`,
-  `crm_activities` (one timeline for events/calls/texts/tasks/appointments)
-  and `crm_sync_runs`.
+The CRM began as an hourly mirror of the Follow Up Boss account. The
+subscription has been cancelled and the integration removed: nothing syncs
+from FUB, nothing is pushed to it (new leads, contact edits, task completions,
+deal notes), and its website tracker is gone from the site.
 
-### The field mapping is unverified
+What was imported stays in the database and is used as the app's own data:
 
-This was built without access to `docs.followupboss.com` or
-`api.followupboss.com` — both are blocked by the build environment's egress
-proxy — so the **field names in `fub-sync.ts` are informed guesses, not
-verified against the real API.** The envelope handling and the mapping are
-deliberately built to survive being wrong:
+- **Contacts** keep FUB's id as their key (`crm_contacts.fub_id`); contacts
+  created since use `app-` ids. Both are edited in the app; fields edited on
+  an imported contact are listed in `contact_overrides`. The untouched FUB
+  record stays in `raw` (custom field values are read from it).
+- **History** (`crm_activities`): imported notes, tasks, calls, texts, emails
+  and appointments sit beside the app's own.
+- **Pipeline**: FUB's deals and stages (`crm_deals`, `crm_pipelines`,
+  `crm_stages`) are kept as they stood, for reference. Transactions are
+  tracked under Deals.
+- **Templates and custom fields** imported from FUB are kept and editable
+  (imported custom fields can't be removed, since their values live only in
+  the imported record).
+- **Settings**: if FUB's settings were snapshotted before cancelling (action
+  plans, smart lists, custom fields, groups), they are in `crm_config`,
+  readable at `/api/admin/crm/config`.
 
-- `pick()` takes a list of candidate field names, so `created` vs `createdAt`
-  both map.
-- Every row stores the untouched payload in `raw`, so a column that mapped to
-  the wrong name can be re-derived from data already synced — no re-pull.
-- Every run records how often each column came out null (`nullRates`). A
-  column reading 100% null is surfaced on the page as a mapping warning, so
-  the mistake announces itself instead of looking like an empty CRM.
+Lost with the subscription: call-recording audio (only FUB's links were
+stored) and texts for contacts that were never opened or backfilled.
 
-**To pin the mapping down:** hit `GET /api/admin/crm/probe` while signed in.
-It fetches one page per resource and reports the real envelope keys, metadata
-and field names (names only — never values). Correct the candidate lists in
-`fub-sync.ts` from that, then run a Full re-sync.
+Column and table names keep their `fub_` prefixes; renaming them would touch
+every table that names a contact for no change in behaviour.
 
-### Setup
+The `FUB_API_KEY`, `FUB_SYSTEM`, `FUB_SYSTEM_KEY` and `FUB_LEAD_SOURCE` Fly
+secrets are no longer read and can be removed (`fly secrets unset ...`).
 
-| Secret | What it's for |
-|---|---|
-| `FUB_API_KEY` | Follow Up Boss -> Admin -> API. Without it the page says so and the cron stays off. |
-| `FUB_SYSTEM` | Optional `X-System` header. Defaults to `RiversRealEstate`. |
-| `FUB_SYSTEM_KEY` | Optional `X-System-Key`, if the tenant enforces system identity. |
-
-Deals are a Follow Up Boss add-on. If the plan doesn't include them, the Sync
-tab shows a 403 against `deals` and everything else still works.

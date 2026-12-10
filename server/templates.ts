@@ -2,14 +2,12 @@
 // ({contact_first_name} …, server/merge-fields.ts) filled in when sent.
 // Managed on /admin/templates; picked in the Inbox composer.
 //
-// Follow Up Boss's templates can be imported (and re-imported: updated in
-// place by their FUB id). FUB writes merge fields as %contact_first_name% with
-// the same names this app uses, so they convert as-is. FUB email templates
-// are designed HTML; they're kept as `html` and also turned into plain text —
-// wording, paragraphs and links — since the composer writes plain text.
+// Templates imported from Follow Up Boss before it was cancelled keep
+// source 'fub' (and their designed HTML in `html`); they are edited here like
+// any other. fubToMergeFields/htmlToTemplateText are the conversions that
+// import used: FUB wrote merge fields as %contact_first_name%.
 
 import { sqlite } from "./storage";
-import { fubConfigured, fubGetAll } from "./fub-client";
 import { unknownFields } from "./merge-fields";
 
 sqlite.exec(`
@@ -129,35 +127,4 @@ export function htmlToTemplateText(html: string): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-export async function importFubTemplates(): Promise<{ email: number; text: number; withUnknownFields: number; error?: string }> {
-  if (!fubConfigured()) return { email: 0, text: 0, withUnknownFields: 0, error: "Follow Up Boss isn't connected (FUB_API_KEY)." };
-  const now = new Date().toISOString();
-  const upsert = sqlite.prepare(
-    `INSERT INTO message_templates (kind, name, subject, body, html, source, fub_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'fub', ?, ?, ?)
-     ON CONFLICT(kind, fub_id) WHERE fub_id IS NOT NULL DO UPDATE SET
-       name = excluded.name, subject = excluded.subject, body = excluded.body, html = excluded.html, updated_at = excluded.updated_at`,
-  );
-  let email = 0;
-  let text = 0;
-  const emails = await fubGetAll("/templates", "templates", { maxRecords: 2000 });
-  if (!emails.ok) return { email, text, withUnknownFields: 0, error: `Couldn't read Follow Up Boss's email templates (${emails.status ?? "?"}).` };
-  const texts = await fubGetAll("/textMessageTemplates", "textmessagetemplates", { maxRecords: 2000 });
-  sqlite.transaction(() => {
-    for (const t of emails.records) {
-      if (!t?.id || !t?.name) continue;
-      const html = String(t.body ?? "");
-      upsert.run("email", String(t.name), fubToMergeFields(String(t.subject ?? "")), fubToMergeFields(htmlToTemplateText(html)), fubToMergeFields(html), String(t.id), now, now);
-      email++;
-    }
-    for (const t of texts.ok ? texts.records : []) {
-      if (!t?.id || !t?.name) continue;
-      upsert.run("text", String(t.name), null, fubToMergeFields(String(t.message ?? t.body ?? "")), null, String(t.id), now, now);
-      text++;
-    }
-  })();
-  const withUnknownFields = listTemplates().filter((t) => t.source === "fub" && t.unknownFields.length).length;
-  return { email, text, withUnknownFields, ...(texts.ok ? {} : { error: "Text templates couldn't be read; email templates were imported." }) };
 }

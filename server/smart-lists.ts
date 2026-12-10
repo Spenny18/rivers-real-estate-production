@@ -14,7 +14,7 @@
 //   q              name, email or phone contains
 //
 // "Last contact" is the latest call, text or email with the person, either
-// direction: Follow Up Boss's mirrored calls, texts and emails, plus the
+// direction: the calls, texts and emails imported from Follow Up Boss, plus the
 // app's own (business-line texts and calls, the Inbox, emails sent from the
 // CRM). Website visits and automated mail (newsletters, listing alerts) don't
 // count; they aren't contact.

@@ -4,15 +4,11 @@
 // has Resend wired up for lead alerts, and it would have been the quicker
 // route — but mail sent through Resend never touches the mailbox it claims to
 // come from. It would not appear in Sent, a reply would start a fresh thread
-// rather than continuing the conversation, and Follow Up Boss (which syncs the
-// mailbox, not the domain) would never see it. The client's history would end
-// up split across two places again, which is the failure this whole CRM was
-// built to avoid.
+// rather than continuing the conversation, and the Inbox (which reads the
+// mailbox, server/gmail-inbox.ts) would never see it.
 //
 // Sending through Gmail instead means the message is a real message from a
-// real mailbox: it lands in Sent, replies thread against it, and Follow Up
-// Boss picks it up on its own mailbox sync and mirrors it straight back into
-// the CRM. Nothing has to be told about anything.
+// real mailbox: it lands in Sent and replies thread against it.
 //
 // It reuses the OAuth already in place for Calendar — same client, same token
 // store, same refresh — so this is one added scope rather than a second

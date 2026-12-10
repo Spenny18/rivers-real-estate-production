@@ -8,7 +8,6 @@ import { PassThrough } from "node:stream";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "notes-tasks-"));
 process.env.DB_PATH = path.join(dir, "test.db");
-delete process.env.FUB_API_KEY;
 
 const { storage, sqlite } = await import("../server/storage");
 const nt = await import("../server/notes-tasks");
@@ -50,19 +49,18 @@ test("tasks are created, listed by due date, edited, completed and deleted", () 
   assert.equal(nt.listTasks().length, 1);
 });
 
-test("a Follow Up Boss task completed here stays completed through the sync", () => {
+test("a task imported from Follow Up Boss can be completed here, but not edited", () => {
   const row = {
     uid: "task:9001", kind: "task", fubId: "9001", contactFubId: "77", title: "FUB task", body: null, direction: null, outcome: null,
     durationSeconds: null, occurredAt: now, dueAt: now, completed: false, assignedTo: null, raw: "{}", syncedAt: now,
   };
   storage.upsertCrmActivities([row]);
-  assert.equal(nt.editTask("task:9001", { title: "nope" }), false); // FUB's can't be edited
+  assert.equal(nt.editTask("task:9001", { title: "nope" }), false);
   assert.equal(nt.setTaskDone("task:9001", true), true);
-  storage.upsertCrmActivities([row]); // the sync brings it back open
-  nt.applyTaskCompletions();
   assert.equal(nt.listTasks({ status: "done" }).some((t) => t.uid === "task:9001"), true);
+  assert.equal(nt.setTaskDone("task:9001", false), true);
+  assert.equal(nt.listTasks({ status: "open" }).some((t) => t.uid === "task:9001"), true);
 });
-
 test("CSV cells are quoted when they need to be, and credentials are left out", () => {
   assert.equal(csvCell('a, "b"'), '"a, ""b"""');
   assert.equal(csvCell(null), "");

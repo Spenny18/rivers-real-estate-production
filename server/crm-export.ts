@@ -19,11 +19,11 @@ import { ZipStream } from "./zip-stream";
 export const EXPORT_TABLES: Array<[table: string, about: string]> = [
   ["crm_contacts", "Contacts: name, email, phone, stage, source, tags. `raw` is Follow Up Boss's full record (custom fields included)."],
   ["contact_tags", "Tags added in the app (automations or by hand)."],
-  ["contact_overrides", "Contact fields edited in the app, which the Follow Up Boss sync keeps."],
+  ["contact_overrides", "Fields of imported Follow Up Boss contacts that were edited in the app."],
   ["contact_field_values", "Custom field values (merge fields)."],
   ["custom_fields", "Custom field definitions."],
   ["crm_activities", "History per contact: notes, tasks, appointments, calls, texts, emails and website events (`kind` says which)."],
-  ["crm_deals", "Follow Up Boss deals."],
+  ["crm_deals", "Deals imported from Follow Up Boss."],
   ["crm_pipelines", "Follow Up Boss deal pipelines."],
   ["crm_stages", "Follow Up Boss deal stages."],
   ["crm_config", "Follow Up Boss settings snapshot: action plans, smart lists, custom fields, groups."],

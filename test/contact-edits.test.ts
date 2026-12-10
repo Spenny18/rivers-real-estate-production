@@ -6,10 +6,9 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contact-edits-"));
 process.env.DB_PATH = path.join(dir, "test.db");
-delete process.env.FUB_API_KEY; // no write-back in tests
 
 const { storage } = await import("../server/storage");
-const { editContact, applyContactOverrides, contactEditState, fubPersonBody } = await import("../server/contact-edits");
+const { editContact, contactEditState } = await import("../server/contact-edits");
 const { createNativeContact } = await import("../server/contacts");
 
 const now = "2026-11-03T00:00:00.000Z";
@@ -41,7 +40,7 @@ function fubRow(over: Record<string, any> = {}) {
   };
 }
 
-test("a Follow Up Boss contact can be edited, and only changed fields are kept", () => {
+test("a contact imported from Follow Up Boss can be edited, and only changed fields are kept", () => {
   storage.upsertCrmContacts([fubRow()]);
   // The form sends every field; only stage and tags differ.
   const r = editContact("4242", { name: "Jane Doe", email: "jane@old.test", phone: "403 555 0100", stage: "Hot Prospect", source: "Zillow", tags: ["buyer", "altadore"] });
@@ -52,44 +51,6 @@ test("a Follow Up Boss contact can be edited, and only changed fields are kept",
   assert.deepEqual(contactEditState("4242").editedFields.sort(), ["stage", "tags"]);
   // Saving the same values again changes nothing.
   assert.deepEqual(editContact("4242", { stage: "Hot Prospect" })?.changed, []);
-});
-
-test("the sync keeps the app's edits but still brings FUB's other changes", () => {
-  // FUB sends its own (older) stage and tags, and a new phone number.
-  const [synced] = applyContactOverrides([fubRow({ phone: "403 555 0199", fubUpdatedAt: "2026-11-04T00:00:00.000Z" })]);
-  storage.upsertCrmContacts([synced]);
-  const c = storage.getCrmContact("4242")!;
-  assert.equal(c.stage, "Hot Prospect");
-  assert.deepEqual(JSON.parse(c.tags as any), ["buyer", "altadore"]);
-  assert.equal(c.phone, "403 555 0199");
-});
-
-test("a renamed contact keeps its first and last name through the sync", () => {
-  editContact("4242", { name: "Jane Smith-Doe" });
-  const [synced] = applyContactOverrides([fubRow()]);
-  assert.equal(synced.name, "Jane Smith-Doe");
-  assert.equal(synced.firstName, "Jane");
-  assert.equal(synced.lastName, "Smith-Doe");
-});
-
-test("rows without edits pass through the sync untouched", () => {
-  const row = fubRow({ fubId: "999", name: "Someone Else" });
-  assert.equal(applyContactOverrides([row])[0], row);
-});
-
-test("the write-back to FUB carries only the edited fields and keeps FUB's other emails", () => {
-  editContact("4242", { email: "jane@new.test" });
-  const c = storage.getCrmContact("4242")!;
-  const body = fubPersonBody(c as any, ["email", "stage"]);
-  assert.deepEqual(Object.keys(body).sort(), ["emails", "stage"]);
-  assert.equal(body.emails[0].value, "jane@new.test");
-  assert.equal(body.emails[0].isPrimary, true);
-  assert.deepEqual(body.emails.slice(1).map((e: any) => e.value), ["jane@old.test", "jane@work.test"]);
-  assert.equal(body.stage, "Hot Prospect");
-  // Making an existing address primary doesn't duplicate it.
-  const b2 = fubPersonBody({ ...c, email: "jane@work.test" } as any, ["email"]);
-  assert.deepEqual(b2.emails.map((e: any) => e.value), ["jane@work.test", "jane@old.test"]);
-  assert.equal(b2.emails[0].type, "work");
 });
 
 test("contacts added in the app are still edited in place", () => {
@@ -104,36 +65,37 @@ test("an unknown contact is reported as missing", () => {
   assert.equal(editContact("nope", { stage: "Lead" }), null);
 });
 
-test("edits are sent to Follow Up Boss with PUT, and a failure is shown without undoing the edit", async () => {
-  const { pushContactToFub } = await import("../server/contact-edits");
-  const calls: Array<{ url: string; method: string; body: any }> = [];
-  const realFetch = globalThis.fetch;
-  process.env.FUB_API_KEY = "test-key";
-  try {
-    let fail = true;
-    globalThis.fetch = (async (url: any, init: any) => {
-      calls.push({ url: String(url), method: init.method, body: JSON.parse(init.body) });
-      return fail ? new Response("nope", { status: 500 }) : new Response("{}", { status: 200 });
-    }) as any;
-    editContact("4242", { source: "Referral" });
-    await new Promise((r) => setTimeout(r, 20)); // the edit's own push
-    const last = calls.at(-1)!;
-    assert.equal(last.method, "PUT");
-    assert.match(last.url, /\/v1\/people\/4242$/);
-    assert.equal(last.body.source, "Referral");
-    assert.match(contactEditState("4242").fubPushError ?? "", /nope/);
-    assert.equal(storage.getCrmContact("4242")!.source, "Referral");
+test("an imported contact can be renamed, keeping first and last name", () => {
+  editContact("4242", { name: "Jane Smith-Doe" });
+  const c = storage.getCrmContact("4242")!;
+  assert.equal(c.name, "Jane Smith-Doe");
+  assert.equal(c.firstName, "Jane");
+  assert.equal(c.lastName, "Smith-Doe");
+});
 
-    fail = false;
-    const r = await pushContactToFub("4242");
-    assert.equal(r.ok, true);
-    assert.equal(contactEditState("4242").fubPushError, null);
-    // Nothing left to send.
-    const before = calls.length;
-    await pushContactToFub("4242");
-    assert.equal(calls.length, before);
+test("nothing is sent anywhere when a contact is edited", async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls++;
+    return new Response("{}", { status: 200 });
+  }) as any;
+  try {
+    editContact("4242", { source: "Referral" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(calls, 0);
+    assert.equal(storage.getCrmContact("4242")!.source, "Referral");
   } finally {
     globalThis.fetch = realFetch;
-    delete process.env.FUB_API_KEY;
   }
+});
+
+test("a new enquiry from an imported contact joins that contact and fills in a missing phone", async () => {
+  storage.upsertCrmContacts([fubRow({ fubId: "5151", email: "sam@imported.test", phone: null, name: "Sam Imported", raw: "{}" })]);
+  storage.createLead({ name: "Sam I.", email: "Sam@Imported.test", phone: "403 555 0142", message: "Still looking", source: "Website" } as any);
+  await new Promise((r) => setTimeout(r, 20));
+  const c = storage.getCrmContact("5151")!;
+  assert.equal(c.phone, "403 555 0142");
+  assert.equal(c.name, "Sam Imported"); // a name already there is kept
+  assert.equal(storage.listCrmContacts({ q: "sam@imported.test", limit: 10 }).length, 1);
 });

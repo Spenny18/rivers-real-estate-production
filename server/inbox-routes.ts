@@ -17,8 +17,6 @@ import { getValidAccessToken } from "./google-calendar";
 import { sendSms, smsConfigured } from "./sms";
 import { createTrackedEmail } from "./tracking";
 import { MAX_TOTAL_BYTES, dropAttachment, holdAttachment, releaseAttachments, takeAttachments } from "./email-attachments";
-import { fubConfigured } from "./fub-client";
-import { syncTextsForContact } from "./fub-sync";
 
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -100,21 +98,11 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
     }
   });
 
-  app.get("/api/admin/inbox/contact/:fubId", requireAuth, async (req, res) => {
+  app.get("/api/admin/inbox/contact/:fubId", requireAuth, (req, res) => {
     const fubId = String(req.params.fubId);
     const contact = storage.getCrmContact(fubId);
     if (!contact) return res.status(404).json({ message: "Contact not found" });
 
-    // Follow Up Boss texts only come one contact at a time (see fub-sync), so
-    // opening the conversation is when they're fetched. Never fatal.
-    let fubTexts: { ok: boolean; error?: string } = { ok: true };
-    if (fubConfigured()) {
-      try {
-        await syncTextsForContact(fubId);
-      } catch (e: any) {
-        fubTexts = { ok: false, error: String(e?.message ?? e).slice(0, 200) };
-      }
-    }
     markRead(fubId);
     const last = lastEmailOf(fubId);
     res.json({
@@ -122,7 +110,6 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
       thread: threadFor(fubId),
       panel: contactPanel({ fubId, email: contact.email, name: contact.name }),
       replySubject: last?.subject ? (/^re:/i.test(last.subject) ? last.subject : `Re: ${last.subject}`) : null,
-      fubTexts,
     });
   });
 

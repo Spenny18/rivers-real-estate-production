@@ -15,7 +15,6 @@ import { seedDatabase } from "./seed";
 import { signUpSchema, signInSchema, inquirySchema } from "@shared/schema";
 import { runSync } from "./rets-sync";
 import { fetchListingPhoto } from "./rets-photos";
-import { pushLeadToFollowUpBoss } from "./follow-up-boss";
 import { getNeighbourhoodPolygon } from "./neighbourhood-polygons";
 import { pointInGeometry } from "./point-in-polygon";
 import { fetchValuation } from "./gnowise";
@@ -1381,14 +1380,6 @@ export async function registerRoutes(
       source: "listing_unlock",
       status: "new",
     });
-    pushLeadToFollowUpBoss({
-      name,
-      email,
-      message: listingId ? `Unlocked listing ${listingId}` : "Unlocked listings",
-      source: "listing_unlock",
-    }).then((r) => {
-      if (!r.ok && !r.skipped) console.warn("[unlock] FUB push failed:", r.error);
-    });
     res.json({ ok: true, leadId: lead.id });
   });
 
@@ -1774,19 +1765,6 @@ export async function registerRoutes(
       if (!r.ok) console.warn("[inquiry] email did not send:", r.error);
     });
 
-    // Fire-and-forget push into Follow Up Boss (soft-skips without FUB_API_KEY)
-    pushLeadToFollowUpBoss({
-      name: parsed.data.name,
-      email: parsed.data.email,
-      phone: parsed.data.phone,
-      message: parsed.data.message,
-      listingTitle,
-      listingAddress,
-      source: parsed.data.source ?? "Landing page",
-    }).then((r) => {
-      if (!r.ok && !r.skipped) console.warn("[inquiry] FUB push failed:", r.error);
-    });
-
     res.json({ ok: true, leadId: lead.id });
   });
 
@@ -1917,7 +1895,7 @@ export async function registerRoutes(
     });
 
     // 2. Capture the visitor as a lead so it lands in /admin/leads + the
-    //    Resend notification to Spencer + the FUB push fire.
+    //    Resend notification to Spencer.
     const messageLines = [
       `Instant valuation requested via /home-evaluation widget.`,
       ``,
@@ -1957,16 +1935,6 @@ export async function registerRoutes(
       listingAddress: aptNum ? `${address} (Unit ${aptNum})` : address,
     }).then((r) => {
       if (!r.ok) console.warn("[valuation email] spencer notify failed:", r.error);
-    });
-    pushLeadToFollowUpBoss({
-      name,
-      email,
-      phone: phone || undefined,
-      message: messageLines,
-      source: "Home valuation widget",
-    }).then((r) => {
-      if (!r.ok && !r.skipped)
-        console.warn("[valuation email] FUB push failed:", r.error);
     });
 
     // Return the full valuation result alongside the email-send status so
@@ -3428,15 +3396,6 @@ export async function registerRoutes(
       listingTitle: reportLabel,
     }).then((r) => {
       if (!r.ok) console.warn("[community report] spencer notify failed:", r.error);
-    });
-    pushLeadToFollowUpBoss({
-      name,
-      email,
-      phone: phone || undefined,
-      message,
-      source,
-    }).then((r) => {
-      if (!r.ok && !r.skipped) console.warn("[community report] FUB push failed:", r.error);
     });
 
     res.json({

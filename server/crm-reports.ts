@@ -12,11 +12,11 @@
 //   waiting         recent leads nobody has contacted yet, oldest first
 //
 // Everything is counted from crm_activities, the one history both systems
-// write to: Follow Up Boss's mirrored calls, texts and emails, plus the app's
-// own business-line texts and calls and emails sent from the app (each logged
-// onto the contact as it happens). Emails the app sends can also come back
-// through FUB's own Gmail sync, so emails are counted once per contact,
-// direction and 10-minute window.
+// write to: the calls, texts and emails imported from Follow Up Boss, plus the
+// app's own business-line texts and calls and emails sent from the app (each
+// logged onto the contact as it happens). Emails the app sent while FUB ran
+// could also have come back through FUB's Gmail sync, so emails are counted
+// once per contact, direction and 10-minute window.
 //
 // A "lead" is a contact created in the period. "Contacted" means a call, text
 // or email went out to them after they arrived; automated texts and emails

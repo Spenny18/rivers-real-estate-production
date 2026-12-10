@@ -16,19 +16,14 @@
 //     phone or email in them, e.g. ReferralExchange's "a referral is waiting",
 //     or Claude wasn't sure): a "Lead to review" alert, once per email,
 //     linking to Needs review on the Enquiries page.
-//   - people Follow Up Boss brings in that never touched the app (its own
-//     lead sources), once each, when the sync first sees them, if they were
-//     created after alerts were switched on and within the last day. Each of
-//     these is a lead the app missed; fubOnlyLeads() lists them by source so
-//     those sources can be repointed before FUB is switched off.
+//   (Until Follow Up Boss was cancelled, people its sync brought in that never
+//    touched the app were alerted too; those alerts are the "contact:" keys.)
 //
 // Quiet hours (optional, 10 pm to 7 am Calgary): alerts wait and go out at
 // 7 am. Bursts (more than 6 in an hour, e.g. a backlog of lead emails) are
 // rolled into a single "N more new leads" text instead of a run of them.
 //
-// Every alert is kept in new_lead_texts. Its contact column moves with the
-// contact when the app's copy of a lead is folded into FUB's (contacts.ts),
-// so the FUB copy arriving later doesn't alert a second time.
+// Every alert is kept in new_lead_texts.
 
 import { sqlite } from "./storage";
 import { publicOrigin } from "./origin";
@@ -238,7 +233,7 @@ export async function alertForLead(
 /**
  * A lead-source email that couldn't become a lead on its own and is waiting
  * under Needs review (lead-intake.ts). Without this, a source whose emails
- * carry no contact details only ever reaches Spencer through Follow Up Boss.
+ * carry no contact details would never reach Spencer.
  */
 export async function alertForReview(
   intake: { id: number; source: string; name: string | null; email: string | null; phone: string | null; note: string | null },
@@ -251,68 +246,6 @@ export async function alertForReview(
     message: intake.note,
     review: true,
   });
-}
-
-/**
- * Leads the app missed: people Follow Up Boss brought in that the app had no
- * enquiry for (the "via Follow Up Boss" alerts), by source, over the last
- * `days`. Any source listed here still delivers only into FUB and needs
- * repointing (to the Gmail inbox the app reads) before FUB is switched off.
- * `alsoInApp` marks people whose enquiry did reach the app too, later.
- */
-export function fubOnlyLeads(days = 90, now = new Date()) {
-  const since = new Date(now.getTime() - days * 86400_000).toISOString();
-  const rows = sqlite
-    .prepare(
-      `SELECT a.contact_fub_id AS contactId, c.name, c.source, a.created_at AS createdAt,
-              EXISTS (SELECT 1 FROM new_lead_texts b WHERE b.contact_fub_id = a.contact_fub_id AND b.key LIKE 'lead:%') AS alsoInApp
-       FROM new_lead_texts a LEFT JOIN crm_contacts c ON c.fub_id = a.contact_fub_id
-       WHERE a.key LIKE 'contact:%' AND a.created_at >= ?
-       ORDER BY a.created_at DESC`,
-    )
-    .all(since) as Array<{ contactId: string; name: string | null; source: string | null; createdAt: string; alsoInApp: number }>;
-  const leads = rows.map((r) => ({ ...r, source: r.source?.trim() || "No source in Follow Up Boss", alsoInApp: !!r.alsoInApp }));
-  const bySource = new Map<string, { source: string; count: number; missed: number; last: string }>();
-  for (const l of leads) {
-    const g = bySource.get(l.source) ?? { source: l.source, count: 0, missed: 0, last: l.createdAt };
-    g.count++;
-    if (!l.alsoInApp) g.missed++;
-    if (l.createdAt > g.last) g.last = l.createdAt;
-    bySource.set(l.source, g);
-  }
-  return {
-    days,
-    // Alerts (and so this list) only cover FUB people created since alerts were switched on.
-    since: [alertSettings().enabledAt, since].sort().pop()!,
-    sources: Array.from(bySource.values()).sort((a, b) => b.missed - a.missed || b.count - a.count),
-    leads: leads.slice(0, 25),
-  };
-}
-
-/**
- * After a Follow Up Boss people sync: new people FUB has that the app never
- * alerted about (its own lead sources). Once each; only those created after
- * alerts were switched on and within the last day, so a first sync or a long
- * outage doesn't send hundreds.
- */
-export async function alertForSyncedContacts(now = new Date()): Promise<number> {
-  const s = alertSettings();
-  if (!s.enabled) return 0;
-  const since = [s.enabledAt, new Date(now.getTime() - 86400_000).toISOString()].sort().pop()!;
-  const rows = sqlite
-    .prepare(
-      `SELECT fub_id AS id, name, email, phone, source FROM crm_contacts
-       WHERE fub_id NOT LIKE 'app-%' AND fub_created_at >= ?
-         AND fub_id NOT IN (SELECT contact_fub_id FROM new_lead_texts WHERE contact_fub_id IS NOT NULL)
-       ORDER BY fub_created_at LIMIT 50`,
-    )
-    .all(since) as Array<{ id: string; name: string | null; email: string | null; phone: string | null; source: string | null }>;
-  let n = 0;
-  for (const r of rows) {
-    const out = await queueAlert(`contact:${r.id}`, { name: r.name, phone: r.phone, email: r.email, source: r.source ? `${r.source} (via Follow Up Boss)` : "Follow Up Boss", contactId: r.id }, now);
-    if (out === "sent" || out === "held" || out === "burst") n++;
-  }
-  return n;
 }
 
 /**

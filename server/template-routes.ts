@@ -8,7 +8,7 @@
 
 import type { Express, Request, Response, NextFunction } from "express";
 import { z } from "zod";
-import { createTemplate, deleteTemplate, importFubTemplates, listTemplates, updateTemplate } from "./templates";
+import { createTemplate, deleteTemplate, listTemplates, updateTemplate } from "./templates";
 
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -49,11 +49,5 @@ export function registerTemplateRoutes(app: Express, deps: { requireAuth: Middle
   app.delete("/api/admin/templates/:id", requireAuth, (req, res) => {
     if (!deleteTemplate(Number(req.params.id))) return res.status(404).json({ message: "Not found" });
     res.json({ ok: true });
-  });
-
-  app.post("/api/admin/templates/import-fub", requireAuth, async (_req, res) => {
-    const r = await importFubTemplates();
-    if (r.error && !r.email && !r.text) return res.status(502).json({ message: r.error, ...r });
-    res.json(r);
   });
 }

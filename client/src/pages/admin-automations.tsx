@@ -1103,7 +1103,7 @@ function Inspector(props: {
             </Field>
           )}
           <p className="text-xs text-muted-foreground">
-            New-lead plans count leads that arrive after the plan is switched on, including ones that only reach Follow Up Boss, which arrive on its hourly sync.
+            New-lead plans count leads that arrive after the plan is switched on.
           </p>
         </CardContent>
       </Card>

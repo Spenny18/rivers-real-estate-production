@@ -11,7 +11,6 @@ process.env.TWILIO_AUTH_TOKEN = "tok";
 process.env.TWILIO_FROM_NUMBER = "+15876025820";
 process.env.AGENT_CELL_NUMBER = "+14039669237";
 process.env.PUBLIC_ORIGIN = "https://riversrealestate.ca";
-delete process.env.FUB_API_KEY;
 
 // A fake Twilio: records every text and says yes.
 const sent: Array<{ to: string; body: string }> = [];
@@ -28,7 +27,6 @@ globalThis.fetch = (async (url: any, init: any) => {
 const { storage, sqlite } = await import("../server/storage");
 await import("../server/contacts");
 const la = await import("../server/lead-alerts");
-const { mergeContactInto } = await import("../server/contacts");
 
 beforeEach(() => {
   sent.length = 0;
@@ -107,36 +105,6 @@ test("a burst of leads becomes one summary text", async () => {
   assert.equal(la.alertRow("lead:b7").status, "summarized");
 });
 
-test("people only Follow Up Boss has alert once; the FUB copy of an app lead doesn't alert again", async () => {
-  const now = new Date();
-  const t = (mins: number) => new Date(now.getTime() + mins * 60_000).toISOString();
-  const row = (id: string, name: string, email: string, created: string) => ({
-    fubId: id, name, firstName: null, lastName: null, email, phone: null, stage: "Lead", source: "ReferralExchange", assignedTo: null,
-    tags: "[]", fubCreatedAt: created, fubUpdatedAt: created, lastActivityAt: null, raw: "{}", syncedAt: created,
-  });
-  // Created before alerts were (re)enabled: ignored.
-  storage.upsertCrmContacts([row("900", "Old Lead", "old@x.test", "2020-01-01T00:00:00.000Z")]);
-  // A new FUB-only lead.
-  storage.upsertCrmContacts([row("901", "Rita Referral", "rita@x.test", t(1))]);
-  assert.equal(await la.alertForSyncedContacts(new Date(now.getTime() + 2 * 60_000)), 1);
-  assert.equal(sent.length, 1);
-  assert.match(sent[0].body, /Rita Referral/);
-  assert.match(sent[0].body, /ReferralExchange \(via Follow Up Boss\)/);
-  assert.equal(await la.alertForSyncedContacts(new Date(now.getTime() + 3 * 60_000)), 0);
-
-  // An app lead, then FUB's copy of the same person arrives and is folded in.
-  const lead = storage.createLead({ name: "Wes Web", email: "wes@x.test", message: "Hi", source: "Website" } as any);
-  await settle();
-  const appId = la.alertRow(`lead:${lead.id}`).contact_fub_id as string;
-  assert.ok(appId.startsWith("app-"));
-  storage.upsertCrmContacts([row("902", "Wes Web", "wes@x.test", t(2))]);
-  mergeContactInto(appId, "902");
-  assert.equal(la.alertRow(`lead:${lead.id}`).contact_fub_id, "902");
-  const before = sent.length;
-  await la.alertForSyncedContacts(new Date(now.getTime() + 4 * 60_000));
-  assert.equal(sent.length, before);
-});
-
 test("a lead-source email waiting for review alerts once, linking to the Enquiries page", async () => {
   const intake = { id: 77, source: "ReferralExchange", name: null, email: null, phone: null, note: "No email or phone in the email. Referral details are only on ReferralExchange's site" };
   assert.equal(await la.alertForReview(intake), "sent");
@@ -151,31 +119,3 @@ test("a lead-source email waiting for review alerts once, linking to the Enquiri
   assert.equal(sent.length, 1);
 });
 
-test("leads only Follow Up Boss caught are listed by source", async () => {
-  sqlite.exec(`DELETE FROM crm_contacts`); // earlier tests' people
-  const now = new Date();
-  const t = (mins: number) => new Date(now.getTime() + mins * 60_000).toISOString();
-  const row = (id: string, name: string, email: string, source: string) => ({
-    fubId: id, name, firstName: null, lastName: null, email, phone: null, stage: "Lead", source, assignedTo: null,
-    tags: "[]", fubCreatedAt: t(1), fubUpdatedAt: t(1), lastActivityAt: null, raw: "{}", syncedAt: t(1),
-  });
-  storage.upsertCrmContacts([
-    row("951", "Rex One", "rex1@x.test", "ReferralExchange"),
-    row("952", "Rex Two", "rex2@x.test", "ReferralExchange"),
-    row("953", "Zed Zillow", "zed@x.test", "Zillow"),
-  ]);
-  await la.alertForSyncedContacts(new Date(now.getTime() + 2 * 60_000));
-  // Zed's enquiry reached the app too, later (folded into FUB's copy).
-  const lead = storage.createLead({ name: "Zed Zillow", email: "zed2@x.test", message: "Hi", source: "Zillow" } as any);
-  await settle();
-  mergeContactInto(la.alertRow(`lead:${lead.id}`).contact_fub_id as string, "953");
-
-  const r = la.fubOnlyLeads(90, new Date(now.getTime() + 5 * 60_000));
-  const by = Object.fromEntries(r.sources.map((s: any) => [s.source, s]));
-  assert.deepEqual([by.ReferralExchange.count, by.ReferralExchange.missed], [2, 2]);
-  assert.deepEqual([by.Zillow.count, by.Zillow.missed], [1, 0]);
-  assert.equal(r.sources[0].source, "ReferralExchange", "most-missed source first");
-  assert.equal(r.leads.find((l: any) => l.contactId === "953")!.alsoInApp, true);
-  // App leads and review alerts aren't on the list.
-  assert.ok(r.leads.every((l: any) => ["951", "952", "953"].includes(l.contactId)));
-});

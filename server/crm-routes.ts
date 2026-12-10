@@ -1,4 +1,8 @@
-// Admin API for the CRM mirror — everything /admin/crm reads and triggers.
+// Admin API for the CRM — everything /admin/crm reads.
+//
+// Follow Up Boss has been cancelled. Its people, deals, pipelines and history
+// were imported into these tables while it ran and stay here; nothing syncs
+// from it any more, and nothing here calls it.
 //
 // All of it is behind requireAuth: this is Spencer's whole contact database,
 // not public data. Nothing here is exposed on a public route.
@@ -6,20 +10,9 @@
 import { contactEditState } from "./contact-edits";
 import type { Express, Request, Response, NextFunction } from "express";
 import { storage } from "./storage";
-import { fubConfigured, probe, testConnection } from "./fub-client";
 import { canSendEmail, sendGmail } from "./gmail";
 import { createTrackedEmail } from "./tracking";
 import { releaseAttachments, takeAttachments } from "./email-attachments";
-import {
-  RESOURCE_SPECS,
-  SYNCED_RESOURCES,
-  currentSyncJob,
-  startSyncJob,
-  preflightRecordings,
-  snapshotConfig,
-  startTextBackfillJob,
-  syncTextsForContact,
-} from "./fub-sync";
 
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -47,7 +40,7 @@ function qs(req: Request, name: string): string | undefined {
 function dtoContact(c: any) {
   return {
     fubId: c.fubId,
-    // "app": created here (server/contacts.ts); "fub": mirrored. Both are editable (contact-edits.ts).
+    // "app": created here (server/contacts.ts); "fub": imported from Follow Up Boss. Both are editable (contact-edits.ts).
     origin: String(c.fubId).startsWith("app-") ? "app" : "fub",
     name: c.name,
     firstName: c.firstName,
@@ -98,26 +91,6 @@ function dtoActivity(a: any) {
   };
 }
 
-/** Sync runs minus the raw error blob, which can be a whole API response. */
-function dtoSyncRun(r: any) {
-  return {
-    id: r.id,
-    resource: r.resource,
-    status: r.status,
-    fetched: r.fetched,
-    inserted: r.inserted,
-    updated: r.updated,
-    pages: r.pages,
-    httpStatus: r.httpStatus,
-    error: r.error ? String(r.error).slice(0, 300) : null,
-    truncated: r.truncated ?? false,
-    nullRates: r.nullRates,
-    finishedAt: r.finishedAt,
-    durationMs: r.durationMs,
-    trigger: r.trigger,
-  };
-}
-
 /**
  * The pipeline board's columns.
  *
@@ -162,32 +135,10 @@ function dealStageBoard(
     });
 }
 
-/**
- * Columns reading 100% null across a run almost certainly mapped to a field
- * name Follow Up Boss doesn't use. Surfaced so an empty column is diagnosed
- * as a mapping bug rather than mistaken for an empty CRM.
- */
-function mappingWarnings(): Array<{ resource: string; fields: string[] }> {
-  const out: Array<{ resource: string; fields: string[] }> = [];
-  for (const run of storage.latestCrmSyncRuns(SYNCED_RESOURCES)) {
-    if (run.status === "skipped" || run.fetched === 0) continue;
-    try {
-      const rates = JSON.parse(run.nullRates) as Record<string, number>;
-      const bad = Object.entries(rates)
-        .filter(([, rate]) => rate >= 1)
-        .map(([field]) => field);
-      if (bad.length > 0) out.push({ resource: run.resource, fields: bad });
-    } catch {
-      /* malformed json is not worth failing the page over */
-    }
-  }
-  return out;
-}
-
 export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware }) {
   const { requireAuth } = deps;
 
-  /** Headline numbers plus connection and sync health. */
+  /** Headline numbers. */
   app.get("/api/admin/crm/overview", requireAuth, (_req, res) => {
     const deals = storage.listCrmDeals({ limit: 5000 });
     const stages = storage.listCrmStages();
@@ -201,7 +152,6 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
     const contacts = storage.listCrmContacts({ limit: 5000 });
 
     res.json({
-      configured: fubConfigured(),
       contacts: {
         total: storage.countCrmContacts(),
         newThisWeek: contacts.filter((c) => (c.fubCreatedAt ?? "") >= weekAgo).length,
@@ -228,13 +178,6 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
         events: storage.listCrmActivities({ kind: "event", limit: 1000 }).length,
       },
       openTasks: storage.listCrmOpenTasks(10).map(dtoActivity),
-      syncRuns: storage.latestCrmSyncRuns(SYNCED_RESOURCES).map(dtoSyncRun),
-      mappingWarnings: mappingWarnings(),
-      resources: RESOURCE_SPECS.map((s) => ({
-        resource: s.resource,
-        optional: !!s.optional,
-        note: s.note ?? null,
-      })),
     });
   });
 
@@ -254,31 +197,13 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
   });
 
   /** One contact with their full interleaved history. */
-  app.get("/api/admin/crm/contacts/:fubId", requireAuth, async (req, res) => {
+  app.get("/api/admin/crm/contacts/:fubId", requireAuth, (req, res) => {
     const fubId = String((req.params as any).fubId ?? "");
     const contact = storage.getCrmContact(fubId);
     if (!contact) return res.status(404).json({ message: "Contact not found" });
 
-    // Texts are the one resource with no account-wide listing — Follow Up Boss
-    // requires a personId — so they are pulled here, for this contact, while
-    // their history is being assembled. One request against an endpoint that
-    // has already returned a page in this session; awaited so the texts appear
-    // in the same response rather than on a second click.
-    //
-    // Never fatal: this drawer's calls, events and deals come from the mirror
-    // and render fine without it.
-    let texts: { ok: boolean; fetched: number; error?: string } = { ok: true, fetched: 0 };
-    if (fubConfigured()) {
-      try {
-        texts = await syncTextsForContact(fubId);
-      } catch (e: any) {
-        texts = { ok: false, fetched: 0, error: String(e?.message ?? e).slice(0, 200) };
-      }
-    }
-
     res.json({
-      texts,
-      // editedFields: fields edited here, which the sync no longer overwrites (contact-edits.ts).
+      // editedFields: fields edited here (contact-edits.ts).
       contact: { ...dtoContact(contact), ...contactEditState(fubId) },
       activities: storage.listCrmActivities({ contactFubId: fubId, limit: 200 }).map(dtoActivity),
       // Filtered in the query rather than after a global limit — otherwise a
@@ -292,10 +217,8 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
    * Email a contact from their record.
    *
    * Sends through Spencer's own Google Workspace mailbox rather than the app's
-   * transactional sender, so it lands in his Sent folder, threads when the
-   * client replies, and is picked up by Follow Up Boss's mailbox sync — which
-   * means it comes back through the ordinary CRM mirror with nothing needing
-   * to be told about it. See server/gmail.ts.
+   * transactional sender, so it lands in his Sent folder and threads when the
+   * client replies. See server/gmail.ts.
    */
   app.post("/api/admin/crm/contacts/:fubId/email", requireAuth, async (req, res) => {
     const fubId = String((req.params as any).fubId ?? "");
@@ -344,9 +267,8 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
     if (!sent.ok) return res.status(502).json({ message: sent.error ?? "Send failed" });
     releaseAttachments(taken.files);
 
-    // Record it locally straight away. Follow Up Boss will mirror the same
-    // message on its next mailbox sync, and the uid is keyed on Gmail's own
-    // message id so that arrival updates this row rather than duplicating it.
+    // Record it on the contact's timeline. The uid is keyed on Gmail's own
+    // message id, so the same message seen again updates this row.
     const now = new Date().toISOString();
     storage.upsertCrmActivities([
       {
@@ -406,143 +328,15 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
     res.json(storage.listCrmOpenTasks(100).map(dtoActivity));
   });
 
-  /** Credential check for the connection card. */
-  app.get("/api/admin/crm/test", requireAuth, async (_req, res) => {
-    if (!fubConfigured()) {
-      return res.json({ ok: false, configured: false, error: "FUB_API_KEY not set on server" });
-    }
-    const r = await testConnection();
-    res.json({ ...r, configured: true });
-  });
-
   /**
-   * Report what the API actually returns, per resource.
-   *
-   * The mapping in fub-sync.ts was written without access to the Follow Up
-   * Boss reference, so this is how a guess becomes a fact: field names, not
-   * field values — a diagnostic shouldn't spray contact data around.
+   * Follow Up Boss settings captured before it was cancelled (action plans,
+   * smart lists, custom fields, groups), kept for reference.
    */
-  app.get("/api/admin/crm/probe", requireAuth, async (_req, res) => {
-    if (!fubConfigured()) {
-      return res.status(400).json({ message: "FUB_API_KEY not set on server" });
-    }
-    res.json(await probe());
-  });
-
-  /**
-   * Start a sync. `full` ignores the incremental cursor and re-pulls
-   * everything; `only: ["people","deals"]` limits which resources run.
-   *
-   * Returns as soon as the job is running rather than waiting for it. A full
-   * pass walks nine paged endpoints and takes minutes, while Fly's proxy drops
-   * an idle connection after about a minute — so waiting here would show the
-   * browser a failure for a sync that was going to succeed. The client polls
-   * /sync-job for progress instead.
-   */
-  app.post("/api/admin/crm/sync", requireAuth, (req, res) => {
-    if (!fubConfigured()) {
-      return res.status(400).json({ message: "FUB_API_KEY not set on server" });
-    }
-    const only =
-      typeof req.body?.only === "string"
-        ? req.body.only.split(",").map((s: string) => s.trim()).filter(Boolean)
-        : Array.isArray(req.body?.only)
-          ? req.body.only.map((s: unknown) => String(s))
-          : undefined;
-
-    const { started, job } = startSyncJob({
-      trigger: "manual",
-      full: !!req.body?.full,
-      only,
-    });
-    // 202 either way: a sync is running when this returns, which is what was
-    // asked for. `started: false` only says it was already under way — an
-    // hourly cycle, or a double-click — and the caller should watch that one.
-    res.status(202).json({ started, job });
-  });
-
-  /** Live progress of the running sync, or the last one that finished. */
-  app.get("/api/admin/crm/sync-job", requireAuth, (_req, res) => {
-    res.json({ job: currentSyncJob() });
-  });
-
-  /**
-   * Walk every contact once and pull their texts.
-   *
-   * Follow Up Boss has no account-wide text listing, so the scheduled sync
-   * cannot mirror texts and the CRM fetches them per contact on demand. That
-   * leaves every contact nobody has clicked with no texts stored anywhere but
-   * Follow Up Boss — fine for a dashboard, useless as an export. This closes
-   * that gap in one deliberate pass, and resumes where it left off.
-   */
-  app.post("/api/admin/crm/backfill-texts", requireAuth, (req, res) => {
-    if (!fubConfigured()) {
-      return res.status(400).json({ message: "FUB_API_KEY not set on server" });
-    }
-    const { started, job } = startTextBackfillJob({ restart: !!req.body?.restart });
-    res.status(202).json({ started, job });
-  });
-
-  /**
-   * How much call audio there is to bring across, and roughly how big.
-   *
-   * Reads what is already mirrored — no requests to Follow Up Boss — so it is
-   * safe to call from a page load.
-   */
-  app.get("/api/admin/crm/recordings", requireAuth, (_req, res) => {
-    const inv = storage.crmRecordingInventory();
-    res.json({
-      ...inv,
-      // The reason this endpoint exists rather than a number in a doc.
-      note:
-        "Recording audio is hosted by Follow Up Boss and the stored URLs stop " +
-        "resolving when the account closes. Downloading is a one-time job that " +
-        "has to happen before cancelling.",
-    });
-  });
-
-  /**
-   * Measure before downloading anything.
-   *
-   * The size estimate on the inventory is derived from call duration at an
-   * assumed bitrate, and being wrong about the format changes it fourfold.
-   * This reads the real length off a handful of recordings and checks it
-   * against the free space on the volume — because filling the disk under a
-   * running app stops SQLite writing and takes the site down.
-   */
-  app.post("/api/admin/crm/recordings/preflight", requireAuth, async (_req, res) => {
-    try {
-      res.json(await preflightRecordings());
-    } catch (e: any) {
-      res.status(500).json({ message: e?.message ?? "Preflight failed" });
-    }
-  });
-
-  /**
-   * Capture the settings: action plans, smart lists, custom field definitions,
-   * lead-routing groups and the account record. None of it is rendered here;
-   * all of it disappears with the subscription.
-   */
-  app.post("/api/admin/crm/snapshot-config", requireAuth, async (_req, res) => {
-    if (!fubConfigured()) {
-      return res.status(400).json({ message: "FUB_API_KEY not set on server" });
-    }
-    try {
-      res.json({ results: await snapshotConfig(), stored: storage.listCrmConfig() });
-    } catch (e: any) {
-      res.status(500).json({ message: e?.message ?? "Snapshot failed" });
-    }
-  });
-
   app.get("/api/admin/crm/config", requireAuth, (req, res) => {
     const resource = qs(req, "resource");
     if (!resource) return res.json({ stored: storage.listCrmConfig() });
     const records = storage.getCrmConfig(resource);
     if (!records) return res.status(404).json({ message: "Not captured yet" });
     res.json({ resource, records });
-  });
-
-  app.get("/api/admin/crm/sync-runs", requireAuth, (_req, res) => {
-    res.json(storage.latestCrmSyncRuns(SYNCED_RESOURCES).map(dtoSyncRun));
   });
 }

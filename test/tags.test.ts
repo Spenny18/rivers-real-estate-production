@@ -6,12 +6,10 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tags-"));
 process.env.DB_PATH = path.join(dir, "test.db");
-delete process.env.FUB_API_KEY;
 
 const { storage, sqlite } = await import("../server/storage");
 const tags = await import("../server/tags");
 const sl = await import("../server/smart-lists");
-const { applyContactOverrides } = await import("../server/contact-edits");
 
 const now = new Date().toISOString();
 function contact(id: string, t: string[], o: Record<string, any> = {}) {
@@ -37,12 +35,10 @@ test("tags from both stores show together, and a new tag joins an existing spell
   assert.equal(counts.investor, 1);
 });
 
-test("removing a Follow Up Boss tag sticks through the sync", () => {
+test("removing a tag imported from Follow Up Boss takes it off the contact", () => {
   assert.equal(tags.untagContacts(["1"], ["aspen woods"]), 1);
   assert.deepEqual(tags.contactTags("1"), ["Buyer"]);
-  // The next sync brings FUB's old tags; the override puts the edit back.
-  const [synced] = applyContactOverrides([contact("1", ["Buyer", "Aspen Woods"])]);
-  assert.deepEqual(JSON.parse(synced.tags), ["Buyer"]);
+  assert.deepEqual(JSON.parse(storage.getCrmContact("1")!.tags as any), ["Buyer"]);
 });
 
 test("bulk tagging a smart list tags everyone in it", () => {

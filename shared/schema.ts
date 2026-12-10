@@ -965,11 +965,11 @@ export type CreateBookingInput = z.infer<typeof createBookingSchema>;
 export const LOCATION_TYPES = ["phone", "video", "in_person", "custom"] as const;
 export const BOOKING_STATUSES = ["confirmed", "cancelled", "completed", "no_show"] as const;
 
-// ---- CRM mirror (Follow Up Boss) ------------------------------------------
+// ---- CRM ----------------------------------------------------------------------
 //
-// A local read-model of the FUB account, refreshed hourly, so /admin/crm can
-// render a pipeline and a contact history without a live API round-trip on
-// every page view — and so the dashboard still works when FUB is unreachable.
+// Began as a local mirror of the Follow Up Boss account. FUB has been
+// cancelled: what was imported stays here as the app's own CRM, and nothing
+// syncs from it any more. Column names keep their fub_ prefixes.
 //
 // Every table keeps the untouched API payload in `raw` alongside the columns
 // worth querying. That is deliberate: this was built without access to the FUB

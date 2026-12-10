@@ -17,7 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ArrowLeft, CheckCircle2, Clock, Copy, ExternalLink, FilePlus2, FileStack, FileText, Inbox, Loader2, Mail, Plus, RefreshCw, Save, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, Copy, FilePlus2, FileStack, FileText, Inbox, Loader2, Mail, Plus, RefreshCw, Save, Search, Send, Trash2, Upload, X, XCircle } from "lucide-react";
 import { EnvelopeCard, SendTogetherDialog } from "@/components/envelopes";
 import { apiErrorMessage, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -587,7 +587,7 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
       <div className="font-display text-[10px] tracking-[0.2em] text-muted-foreground pt-2">CLIENT</div>
       <Card>
         <CardContent className="p-4 space-y-3">
-          {/* Follow Up Boss person */}
+          {/* CRM contact */}
           {deal.crmContact ? (
             <div className="flex items-start gap-2">
               <div className="flex-1 min-w-0">
@@ -598,9 +598,10 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
                   {deal.crmContact.stage ? ` · ${deal.crmContact.stage}` : ""}
                 </div>
                 {deal.crmContact.address ? <div className="text-[11px] text-muted-foreground truncate">{deal.crmContact.address}</div> : null}
-                <a href={deal.crmContact.url} target="_blank" rel="noreferrer" className="text-[11px] inline-flex items-center gap-1 underline underline-offset-2 mt-1">
-                  Open in Follow Up Boss <ExternalLink className="h-3 w-3" />
-                </a>
+                <Link href={deal.crmContact.url} className="text-[11px] inline-flex items-center gap-1 underline underline-offset-2 mt-1">
+                  Open contact
+                </Link>
+                <div className="text-[11px] text-muted-foreground mt-0.5">Completed and declined signings post a note on this contact.</div>
               </div>
               <Button size="icon" variant="ghost" className="h-7 w-7" title="Unlink" onClick={() => link.mutate({ crmContactFubId: null })}>
                 <X className="h-3.5 w-3.5" />
@@ -608,14 +609,14 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
             </div>
           ) : (
             <div className="space-y-1.5">
-              <Label className="text-[11px]">Follow Up Boss contact</Label>
+              <Label className="text-[11px]">CRM contact</Label>
               <div className="relative">
                 <Search className="h-3.5 w-3.5 absolute left-2 top-2.5 text-muted-foreground" />
                 <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name, email or phone" className="h-8 pl-7 text-[12px]" />
               </div>
               {q.trim().length >= 2 ? (
                 <div className="border border-border rounded-sm divide-y divide-border">
-                  {matches.length === 0 ? <div className="text-[11px] text-muted-foreground p-2">No matches in the CRM mirror.</div> : null}
+                  {matches.length === 0 ? <div className="text-[11px] text-muted-foreground p-2">No matches in the CRM.</div> : null}
                   {matches.map((c) => (
                     <button key={c.fubId} className="w-full text-left p-2 hover:bg-secondary text-[12px]" onClick={() => link.mutate({ crmContactFubId: c.fubId })}>
                       <div className="font-medium">{c.name || c.email}</div>
@@ -630,10 +631,10 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
             </div>
           )}
 
-          {/* Follow Up Boss deal */}
-          {deal.crmContact ? (
+          {/* A deal imported from Follow Up Boss, when the contact has one */}
+          {deal.crmContact && (fubDeals.length > 0 || deal.crmDealFubId) ? (
             <div className="space-y-1.5">
-              <Label className="text-[11px]">Follow Up Boss deal</Label>
+              <Label className="text-[11px]">Follow Up Boss deal (imported)</Label>
               <Select value={deal.crmDealFubId ?? "none"} onValueChange={(v) => link.mutate({ crmDealFubId: v === "none" ? null : v })}>
                 <SelectTrigger className="h-8 text-[12px]">
                   <SelectValue placeholder="None" />
@@ -656,7 +657,6 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
                   {deal.crmDeal.status ? ` · ${deal.crmDeal.status}` : ""}
                 </div>
               ) : null}
-              <div className="text-[11px] text-muted-foreground">Completed and declined signings post a note on this person in FUB.</div>
             </div>
           ) : null}
 
@@ -689,7 +689,7 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
               {coQ.trim().length >= 2 ? (
                 <div className="border border-border rounded-sm divide-y divide-border">
                   {coMatches.filter((c) => c.fubId !== deal.crmContactFubId && !coIds.includes(c.fubId)).length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground p-2">No matches in the CRM mirror.</div>
+                    <div className="text-[11px] text-muted-foreground p-2">No matches in the CRM.</div>
                   ) : null}
                   {coMatches
                     .filter((c) => c.fubId !== deal.crmContactFubId && !coIds.includes(c.fubId))
@@ -707,7 +707,7 @@ function ClientCard({ deal, onSaved }: { deal: DealView; onSaved: (d: DealView) 
               {deal.clients.length ? (
                 <div className="text-[11px] text-muted-foreground">
                   Forms fill {deal.clients.map((c, i) => `${party} ${i + 1}: ${c.name || c.email}`).join(" · ")}
-                  {deal.clients.length > 1 + deal.coContacts.length ? " (includes people on the Follow Up Boss deal)" : ""}.
+                  {deal.clients.length > 1 + deal.coContacts.length ? " (includes people on the imported Follow Up Boss deal)" : ""}.
                 </div>
               ) : null}
             </div>
