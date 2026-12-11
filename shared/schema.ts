@@ -579,6 +579,10 @@ export const savedSearches = sqliteTable("saved_searches", {
   // /api/account/searches (vs. admin-side creation). Lets us scope CRUD to
   // the signed-in portal user without exposing the admin search list.
   accountUserId: integer("account_user_id"),
+  // Optional CRM contact owner (crm_contacts.fub_id). Set when Spencer sets up
+  // a property alert from a contact in the CRM or inbox; emails go to the
+  // contact's current address (server/contact-alerts.ts).
+  contactFubId: text("contact_fub_id"),
   // Optional override for the email recipient. If null and leadId is set, we
   // use lead.email. If null and leadId is null, we fall back to SPENCER_NOTIFY_EMAIL.
   emailRecipient: text("email_recipient"),

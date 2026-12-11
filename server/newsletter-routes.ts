@@ -9,6 +9,7 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { storage } from "./storage";
 import { AGENT } from "./brand";
 import { publicOrigin } from "./origin";
+import { preferencesUrl } from "./email-prefs";
 import { isValidPeriod } from "./market-report";
 import { defaultReportPeriod } from "./market-report-render";
 import {
@@ -93,6 +94,7 @@ export function registerNewsletterRoutes(app: Express, deps: { requireAuth: Midd
       page(
         "Unsubscribed",
         `<h1>Done</h1><p>${esc(s.email)} won't receive the Calgary market update again. Sorry to see you go — if it was the volume, I only ever send one a month.</p>` +
+          `<p>Other emails you've signed up for, like property alerts, keep coming. <a href="${esc(preferencesUrl(s.email))}">Manage all your email preferences</a></p>` +
           `<a class="btn" href="${esc(publicOrigin())}">Back to the site</a>`,
       ),
     );
