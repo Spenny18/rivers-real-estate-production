@@ -15,6 +15,7 @@
 import { z } from "zod";
 import { sqlite, storage } from "./storage";
 import { listActivityForEmail } from "./tracking";
+import { isUnsubscribed } from "./email-prefs";
 
 // ---- Who an alert emails ------------------------------------------------------------
 
@@ -78,6 +79,8 @@ export interface ContactAlert {
   source: AlertSource;
   /** Where it's emailed right now, or null if nowhere. */
   sendsTo: string | null;
+  /** That address unsubscribed from property alerts, so nothing sends (server/email-prefs.ts). */
+  unsubscribed: boolean;
 }
 
 function parseFilters(raw: unknown): Record<string, unknown> {
@@ -115,21 +118,25 @@ export function listContactAlerts(fubId: string): ContactAlert[] {
     )
     .all(...args) as any[];
 
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    filters: parseFilters(r.filters),
-    alertType: r.alertType === "snapshot" ? "snapshot" : "listings",
-    frequency: r.frequency || "daily",
-    emailAlerts: !!r.emailAlerts,
-    active: r.active == null ? true : !!r.active,
-    emailRecipient: r.emailRecipient ?? null,
-    lastSentAt: r.lastSentAt ?? null,
-    lastMatchCount: Number(r.lastMatchCount) || 0,
-    createdAt: r.createdAt,
-    source: r.contactFubId === fubId ? "contact" : r.accountUserId && portal && r.accountUserId === portal.id ? "portal" : "lead",
-    sendsTo: alertRecipient(r)?.email ?? null,
-  }));
+  return rows.map((r): ContactAlert => {
+    const sendsTo = alertRecipient(r)?.email ?? null;
+    return {
+      id: r.id,
+      name: r.name,
+      filters: parseFilters(r.filters),
+      alertType: r.alertType === "snapshot" ? "snapshot" : "listings",
+      frequency: r.frequency || "daily",
+      emailAlerts: !!r.emailAlerts,
+      active: r.active == null ? true : !!r.active,
+      emailRecipient: r.emailRecipient ?? null,
+      lastSentAt: r.lastSentAt ?? null,
+      lastMatchCount: Number(r.lastMatchCount) || 0,
+      createdAt: r.createdAt,
+      source: r.contactFubId === fubId ? "contact" : r.accountUserId && portal && r.accountUserId === portal.id ? "portal" : "lead",
+      sendsTo,
+      unsubscribed: !!sendsTo && isUnsubscribed(sendsTo, "property_alerts"),
+    };
+  });
 }
 
 /** The contact's name and email, for labelling contact-linked searches elsewhere. */

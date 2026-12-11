@@ -23,6 +23,8 @@ export interface SendEmailInput {
    * mail to a lead or client — never for auth links or mail to Spencer.
    */
   track?: { kind: string; contactFubId?: string | null };
+  /** Extra headers, e.g. List-Unsubscribe (server/email-prefs.ts listUnsubscribeHeaders). Not sent on the CC copy. */
+  headers?: Record<string, string>;
 }
 
 export interface SendEmailResult {
@@ -57,8 +59,16 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
     const { track: _track, ...rest } = input;
     const result = await sendEmail({ ...rest, html, cc: "" });
     if (result.ok && cc && cc !== input.to) {
-      await sendEmail({ ...rest, to: cc, cc: "" });
+      // Spencer's copy: an unsubscribe header there would unsubscribe the client.
+      await sendEmail({ ...rest, to: cc, cc: "", headers: undefined });
     }
+    return result;
+  }
+
+  // Same for an unsubscribe header: Spencer's CC copy goes out on its own, without it.
+  if (input.headers && cc && cc !== input.to) {
+    const result = await sendEmail({ ...input, cc: "" });
+    if (result.ok) await sendEmail({ ...input, to: cc, cc: "", headers: undefined });
     return result;
   }
 
@@ -71,6 +81,7 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
   if (input.text) body.text = input.text;
   if (cc && cc !== input.to) body.cc = [cc];
   if (input.replyTo) body.reply_to = input.replyTo;
+  if (input.headers && Object.keys(input.headers).length) body.headers = input.headers;
   if (input.attachments?.length) {
     body.attachments = input.attachments.map((a) => ({
       filename: a.filename,
@@ -136,6 +147,30 @@ interface SnapshotData {
   priceReductions: number;
 }
 
+/** Per-recipient links from server/email-prefs.ts footerLinks(). */
+export interface PrefsLinks {
+  /** Stops this one kind of email. */
+  unsubscribeUrl: string;
+  /** Every kind, on or off. */
+  preferencesUrl: string;
+}
+
+/**
+ * The small print under a client email: why they're getting it, a link that
+ * unsubscribes them from this kind only, and the preferences page. Without
+ * links (a preview with no recipient), it falls back to "reply to unsubscribe".
+ */
+function prefsFooter(why: string, kindLabel: string, links?: PrefsLinks | null): string {
+  const a = (href: string, text: string) => `<a href="${escapeAttr(href)}" style="color:${BRAND.mute};text-decoration:underline;">${text}</a>`;
+  return `<p style="font-family:'Manrope',Arial,sans-serif;font-size:11px;color:${BRAND.mute};line-height:1.6;margin:16px auto 0;max-width:600px;text-align:center;">
+        ${why} ${
+          links
+            ? `${a(links.unsubscribeUrl, `Unsubscribe from ${kindLabel}`)} &nbsp;·&nbsp; ${a(links.preferencesUrl, "Email preferences")}`
+            : "Reply to unsubscribe."
+        }
+      </p>`;
+}
+
 export function buildLeadAlertHtml(opts: {
   leadName: string;
   alertLabel: string;
@@ -144,6 +179,7 @@ export function buildLeadAlertHtml(opts: {
   priceReductions: ListingRow[];
   snapshot: SnapshotData;
   daysBack: number;
+  prefs?: PrefsLinks | null;
 }): string {
   const { leadName, alertLabel, origin, newListings, priceReductions, snapshot, daysBack } = opts;
   const listingCard = (l: ListingRow, kind: "new" | "reduced") => {
@@ -258,9 +294,7 @@ export function buildLeadAlertHtml(opts: {
           </td>
         </tr>
       </table>
-      <p style="font-family:'Manrope',Arial,sans-serif;font-size:11px;color:${BRAND.mute};margin:16px 0 0;max-width:600px;text-align:center;">
-        You're receiving this because Spencer set up an MLS alert for you. Reply to unsubscribe.
-      </p>
+      ${prefsFooter("You're receiving this because Spencer set up a property alert for you.", "property alerts", opts.prefs)}
     </td></tr>
   </table>
 </body></html>`;
@@ -282,6 +316,7 @@ export function buildMarketSnapshotHtml(opts: {
   origin: string;
   snapshot: SnapshotData & { averageListPrice: number; averageSoldPrice: number };
   daysBack: number;
+  prefs?: PrefsLinks | null;
 }): string {
   const { leadName, alertLabel, origin, snapshot, daysBack } = opts;
   const fmtPriceLong = (n: number) =>
@@ -359,6 +394,7 @@ export function buildMarketSnapshotHtml(opts: {
           </td>
         </tr>
       </table>
+      ${prefsFooter("You're receiving this because Spencer set up a market alert for you.", "property alerts", opts.prefs)}
     </td></tr>
   </table>
 </body></html>`;
@@ -686,6 +722,8 @@ export interface ShowingEmailData {
   mapUrl: string;
   note: string | null;
   origin: string;
+  /** server/email-prefs.ts preferencesUrl(): where they can turn showing reminders off. */
+  preferencesUrl?: string | null;
 }
 
 export function buildShowingEmailHtml(d: ShowingEmailData): string {
@@ -729,6 +767,16 @@ export function buildShowingEmailHtml(d: ShowingEmailData): string {
           ? `<tr><td style="padding:22px 36px 0;">
               <a href="${escapeAttr(d.listingUrl)}" style="display:inline-block;background:${BRAND.black};color:#fff;text-decoration:none;font-size:12px;letter-spacing:0.16em;padding:14px 26px;text-transform:uppercase;">View the listing</a>
             </td></tr>`
+          : ""
+      }${
+        d.preferencesUrl && !cancelled
+          ? `
+      <tr><td style="padding:18px 36px 0;">
+        <p style="font-size:11px;color:${BRAND.mute};line-height:1.6;margin:0;">
+          Don't want reminders before showings? Turn them off in your
+          <a href="${escapeAttr(d.preferencesUrl)}" style="color:${BRAND.mute};">email preferences</a>.
+        </p>
+      </td></tr>`
           : ""
       }
       <tr><td style="padding:16px 36px 8px;"></td></tr>`,
@@ -925,7 +973,12 @@ export function buildCommunityReportEmailHtml(d: {
    * Set for the monthly subscription send: the intro says "this month's"
    * rather than "you asked for", and the footer carries the unsubscribe link.
    */
-  monthly?: { unsubscribeUrl: string };
+  monthly?: {
+    /** Stops this community's report only. */
+    unsubscribeUrl: string;
+    /** Stops every community report, and the preferences page. */
+    prefs?: PrefsLinks | null;
+  };
 }): string {
   const firstName = d.recipientName.trim().split(/\s+/)[0] || "there";
   const name = escapeAttr(d.communityName);
@@ -961,7 +1014,12 @@ export function buildCommunityReportEmailHtml(d: {
       <tr><td style="padding:22px 36px 0;">
         <p style="font-size:11px;color:${BRAND.mute};line-height:1.6;margin:0;">
           You're receiving this monthly ${name} report because Spencer Rivers signed you up for it.
-          <a href="${escapeAttr(d.monthly.unsubscribeUrl)}" style="color:${BRAND.mute};">Unsubscribe</a>
+          <a href="${escapeAttr(d.monthly.unsubscribeUrl)}" style="color:${BRAND.mute};">Unsubscribe from the ${name} report</a>${
+            d.monthly.prefs
+              ? ` &nbsp;·&nbsp; <a href="${escapeAttr(d.monthly.prefs.unsubscribeUrl)}" style="color:${BRAND.mute};">from all community reports</a>` +
+                ` &nbsp;·&nbsp; <a href="${escapeAttr(d.monthly.prefs.preferencesUrl)}" style="color:${BRAND.mute};">Email preferences</a>`
+              : ""
+          }
         </p>
       </td></tr>`
           : ""

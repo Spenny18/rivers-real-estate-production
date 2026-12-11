@@ -15,6 +15,7 @@ import { CrmReports } from "@/components/crm-reports";
 import { CommunityReportSubsPanel } from "@/components/community-reports";
 import { ContactTagsEditor } from "@/components/tags";
 import { ContactPropertyAlerts } from "@/components/property-alerts";
+import { ContactEmailPreferences } from "@/components/email-preferences";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -744,6 +745,8 @@ export default function AdminCrmPage() {
                   crmContactId={detail.contact.fubId}
                 />
               )}
+
+              {detail.contact.email && <ContactEmailPreferences email={detail.contact.email} />}
 
               {detail.contact.email && <WebActivityPanel email={detail.contact.email} />}
 

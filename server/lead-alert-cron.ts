@@ -15,6 +15,7 @@
 import { storage } from "./storage";
 import { sendEmail, buildLeadAlertHtml, buildMarketSnapshotHtml } from "./email";
 import { alertRecipient } from "./contact-alerts";
+import { footerLinks, isUnsubscribed, listUnsubscribeHeaders } from "./email-prefs";
 
 import { publicOrigin } from "./origin";
 const FREQ_DAYS: Record<string, number> = {
@@ -43,6 +44,12 @@ export async function processAlert(
   if (!to) return { status: "skipped", error: "no recipient" };
   const recipient = to.email;
   const recipientName = to.name;
+  // They unsubscribed from property alerts (server/email-prefs.ts): nothing
+  // goes out, not even from "Send now".
+  if (isUnsubscribed(recipient, "property_alerts")) {
+    return { status: "skipped", error: "They've unsubscribed from property alerts" };
+  }
+  const prefs = footerLinks(recipient, "property_alerts");
 
   const filters = (() => {
     try { return JSON.parse(alert.filters); } catch { return {}; }
@@ -84,6 +91,7 @@ export async function processAlert(
         averageSoldPrice: snap.averageSoldPrice,
       },
       daysBack,
+      prefs,
     });
     subject = `${alert.name} · ${daysBack}-day market snapshot`;
   } else {
@@ -110,6 +118,7 @@ export async function processAlert(
         priceReductions: snap.priceReductions,
       },
       daysBack,
+      prefs,
     });
     subject =
       snap.newListings > 0
@@ -125,6 +134,7 @@ export async function processAlert(
     html,
     replyTo: process.env.RESEND_FROM_EMAIL,
     track: { kind: "lead_alert" },
+    headers: listUnsubscribeHeaders(recipient, "property_alerts"),
   });
 
   if (result.ok) {
@@ -193,6 +203,7 @@ export function buildAlertPreview(alertId: number): {
   const to = alertRecipient(alert);
   const recipient = to?.email ?? null;
   const recipientName = to?.name ?? "there";
+  const prefs = recipient ? footerLinks(recipient, "property_alerts") : null;
 
   const filters = (() => {
     try {
@@ -222,6 +233,7 @@ export function buildAlertPreview(alertId: number): {
         averageSoldPrice: snap.averageSoldPrice,
       },
       daysBack,
+      prefs,
     });
     subject = `${alert.name} · ${daysBack}-day market snapshot`;
   } else {
@@ -248,6 +260,7 @@ export function buildAlertPreview(alertId: number): {
         priceReductions: snap.priceReductions,
       },
       daysBack,
+      prefs,
     });
     subject =
       snap.newListings > 0

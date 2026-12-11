@@ -13,6 +13,7 @@
 
 import { storage } from "./storage";
 import { sendSms, smsConfigured } from "./sms";
+import { isUnsubscribed } from "./email-prefs";
 import { zonedParts, zonedTimeToUtc } from "./booking";
 import { AGENT } from "./brand";
 import { SHOWING_TIME_ZONE, resolveShowingListing, showingClient } from "./showings";
@@ -69,6 +70,8 @@ export function reminderEligible(tour: Tour, now = new Date()): { due: boolean; 
   if (tour.status !== "confirmed") return { due: false, reason: `status ${tour.status}` };
   if (!tour.notifyClient) return { due: false, reason: "notifications off" };
   if (!showingClient(tour)?.phone) return { due: false, reason: "no client phone" };
+  // Turned off in their email preferences (server/email-prefs.ts).
+  if (isUnsubscribed(showingClient(tour)?.email, "appointment_reminders")) return { due: false, reason: "reminders turned off" };
   const start = Date.parse(tour.scheduledFor);
   const due = reminderDueAt(tour.scheduledFor).getTime();
   if (now.getTime() < due) return { due: false, reason: "not yet" };

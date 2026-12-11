@@ -683,6 +683,14 @@ export async function registerRoutes(
     console.error("[newsletter] failed to register routes:", e);
   }
 
+  // Per-kind unsubscribe and the email preferences page (server/email-prefs.ts).
+  try {
+    const { registerEmailPrefRoutes } = await import("./email-pref-routes");
+    registerEmailPrefRoutes(app, { requireAuth, rateLimit });
+  } catch (e) {
+    console.error("[email-prefs] failed to register routes:", e);
+  }
+
   // Deals + e-signature — /api/admin/deals/*, /api/admin/documents/* and the
   // public /api/sign/:token/* the signing emails point at. See
   // server/deal-routes.ts.

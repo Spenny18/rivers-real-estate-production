@@ -313,6 +313,8 @@ export interface ContactAlert {
   createdAt: string;
   source: "contact" | "lead" | "portal";
   sendsTo: string | null;
+  /** The address it goes to unsubscribed from property alerts: nothing sends. */
+  unsubscribed?: boolean;
 }
 
 interface AlertsResponse {
@@ -525,6 +527,7 @@ export function ContactPropertyAlerts({
                       {a.lastSentAt ? ` · last sent ${timeAgoShort(a.lastSentAt)}` : !paused ? " · not sent yet" : ""}
                       {SOURCE_LABEL[a.source] && ` · ${SOURCE_LABEL[a.source]}`}
                       {!a.sendsTo && <span className="text-destructive"> · no email address</span>}
+                      {a.unsubscribed && <span className="text-destructive"> · they unsubscribed from property alerts, so nothing sends</span>}
                       {a.emailRecipient && a.sendsTo && <span> · to {a.sendsTo}</span>}
                     </div>
                   </div>

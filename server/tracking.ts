@@ -416,7 +416,7 @@ export function trackedLinkUrl(trackingId: string, url: string): string {
  */
 function shouldWrap(url: string): boolean {
   if (!/^https?:\/\//i.test(url)) return false;
-  if (/unsubscribe/i.test(url)) return false;
+  if (/unsubscribe|\/email\/preferences/i.test(url)) return false;
   if (url.includes("/t/c/") || url.includes("/t/o/")) return false;
   return true;
 }
