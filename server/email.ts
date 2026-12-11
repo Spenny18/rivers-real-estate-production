@@ -144,8 +144,11 @@ export function buildLeadAlertHtml(opts: {
   priceReductions: ListingRow[];
   snapshot: SnapshotData;
   daysBack: number;
+  /** Replaces "the last N days", e.g. "since my last email" for instant alerts. */
+  period?: string;
 }): string {
   const { leadName, alertLabel, origin, newListings, priceReductions, snapshot, daysBack } = opts;
+  const period = opts.period ?? `the last ${daysBack} days`;
   const listingCard = (l: ListingRow, kind: "new" | "reduced") => {
     const url = `${origin}/mls/${l.id}`;
     const photo = l.heroImage
@@ -217,7 +220,7 @@ export function buildLeadAlertHtml(opts: {
               Your ${alertLabel} update.
             </h1>
             <p style="font-family:'Manrope',Arial,sans-serif;font-size:15px;color:${BRAND.mute};line-height:1.5;margin:8px 0 0;">
-              Hi ${leadName.split(" ")[0]} — here's what's moved in your saved search over the last ${daysBack} days.
+              Hi ${leadName.split(" ")[0]} — here's what's moved in your saved search ${period.startsWith("since") ? "" : "over "}${period}.
             </p>
           </td>
         </tr>
@@ -239,7 +242,7 @@ export function buildLeadAlertHtml(opts: {
             ${reducedSection}
             ${
               !newSection && !reducedSection
-                ? `<p style="font-family:'Manrope',Arial,sans-serif;font-size:14px;color:${BRAND.mute};margin:32px 0;text-align:center;font-style:italic;">No new matches in the last ${daysBack} days. I'll keep watching.</p>`
+                ? `<p style="font-family:'Manrope',Arial,sans-serif;font-size:14px;color:${BRAND.mute};margin:32px 0;text-align:center;font-style:italic;">No new matches ${period.startsWith("since") ? "" : "in "}${period}. I'll keep watching.</p>`
                 : ""
             }
           </td>
