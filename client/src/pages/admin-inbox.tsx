@@ -50,6 +50,7 @@ import { MergeFieldPicker, CustomFieldsDialog, insertAtCursor } from "@/componen
 import type { MessageTemplate } from "@/pages/admin-templates";
 import { TemplatePicker } from "@/components/template-picker";
 import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
+import { ContactPropertyAlerts } from "@/components/property-alerts";
 
 // ---- Types (mirror server/inbox.ts) ------------------------------------------------
 
@@ -131,7 +132,6 @@ interface ContactData {
     favorites: Array<Listing & { savedAt: string }>;
     /** Every listing they're connected to: saved, viewed, shown, dealt on, enquired about. */
     properties?: Array<Listing & { reasons: string[]; lastAt: string }>;
-    savedSearches: Array<{ id: number; name: string; frequency: string; active: boolean; createdAt: string }>;
     inquiries: Array<{ id: number; source: string; message: string; createdAt: string }>;
     showings: Array<{ id: number; scheduledFor: string; status: string; listing: Listing }>;
     transactions: {
@@ -1155,18 +1155,7 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
         )}
       </Section>
 
-      <Section title="SAVED SEARCHES" icon={Search} count={p.savedSearches.length}>
-        {p.savedSearches.length === 0 ? (
-          <Empty>No saved searches.</Empty>
-        ) : (
-          p.savedSearches.map((s) => (
-            <div key={s.id} className="text-[12.5px] flex justify-between gap-2">
-              <span className="truncate">{s.name}</span>
-              <span className="text-muted-foreground shrink-0">{s.active ? s.frequency : "paused"}</span>
-            </div>
-          ))
-        )}
-      </Section>
+      <ContactPropertyAlerts fubId={data.contact.fubId} contactName={data.contact.name} variant="panel" />
 
       <Section title="SHOWINGS" icon={Calendar} count={p.showings.length}>
         {p.showings.length === 0 ? (

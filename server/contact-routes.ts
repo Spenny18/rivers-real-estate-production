@@ -2,11 +2,15 @@
 //
 //   POST  /api/admin/crm/contacts           { name, email?, phone?, stage?, source?, tags?, note? }
 //   PATCH /api/admin/crm/contacts/:fubId    the same fields; contacts the app owns only
+//   GET   /api/admin/crm/contacts/:fubId/alerts   their property alerts + a suggested starting point
+//   POST  /api/admin/crm/contacts/:fubId/alerts   set one up (server/contact-alerts.ts); edit, pause,
+//                                                 send and delete go through /api/saved-searches/:id
 
 import type { Express, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { storage } from "./storage";
 import { createNativeContact, findContact } from "./contacts";
+import { createContactAlert, listContactAlerts, suggestAlert } from "./contact-alerts";
 import { contactEditState, editContact } from "./contact-edits";
 import { addNote, addTask, deleteNote, deleteTask, editNote, editTask, listTasks, setTaskDone, taskCounts } from "./notes-tasks";
 import { exportSummary, writeExport } from "./crm-export";
@@ -99,6 +103,27 @@ export function registerContactRoutes(app: Express, deps: { requireAuth: Middlew
     // Imported FUB contacts too: the edited fields are recorded (contact-edits.ts).
     const r = editContact(fubId, b);
     res.json({ ok: true, changed: r?.changed ?? [], ...contactEditState(fubId) });
+  });
+
+  // ---- Property alerts (contact-alerts.ts) ---------------------------------------------
+
+  app.get("/api/admin/crm/contacts/:fubId/alerts", requireAuth, (req, res) => {
+    const fubId = String(req.params.fubId);
+    const contact = storage.getCrmContact(fubId);
+    if (!contact) return res.status(404).json({ message: "Contact not found" });
+    res.json({
+      alerts: listContactAlerts(fubId),
+      hasEmail: !!contact.email?.trim(),
+      suggestion: suggestAlert(contact.email),
+      sendingConfigured: !!process.env.RESEND_API_KEY,
+    });
+  });
+
+  app.post("/api/admin/crm/contacts/:fubId/alerts", requireAuth, (req, res) => {
+    const userId = (req as any).authUserId as number;
+    const r = createContactAlert(String(req.params.fubId), userId, req.body);
+    if (!r.ok) return res.status(r.status).json({ message: r.message });
+    res.json(r.alert);
   });
 
   // ---- Notes (notes-tasks.ts) ---------------------------------------------------------

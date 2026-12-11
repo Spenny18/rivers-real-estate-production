@@ -14,6 +14,7 @@
 
 import { storage } from "./storage";
 import { sendEmail, buildLeadAlertHtml, buildMarketSnapshotHtml } from "./email";
+import { alertRecipient } from "./contact-alerts";
 
 import { publicOrigin } from "./origin";
 const FREQ_DAYS: Record<string, number> = {
@@ -37,16 +38,11 @@ export async function processAlert(
   if (!apiKey) return { status: "skipped", error: "RESEND_API_KEY not set" };
   const origin = publicOrigin();
 
-  let recipient: string | null = alert.emailRecipient || null;
-  let recipientName = "there";
-  if (!recipient && alert.leadId) {
-    const lead = storage.getLead(alert.leadId);
-    if (lead?.email) {
-      recipient = lead.email;
-      recipientName = lead.name || "there";
-    }
-  }
-  if (!recipient) return { status: "skipped", error: "no recipient" };
+  // Override address, else the linked CRM contact's, else the website lead's.
+  const to = alertRecipient(alert);
+  if (!to) return { status: "skipped", error: "no recipient" };
+  const recipient = to.email;
+  const recipientName = to.name;
 
   const filters = (() => {
     try { return JSON.parse(alert.filters); } catch { return {}; }
@@ -194,15 +190,9 @@ export function buildAlertPreview(alertId: number): {
 
   const origin = publicOrigin();
 
-  let recipient: string | null = alert.emailRecipient || null;
-  let recipientName = "there";
-  if (!recipient && alert.leadId) {
-    const lead = storage.getLead(alert.leadId);
-    if (lead?.email) {
-      recipient = lead.email;
-      recipientName = lead.name || "there";
-    }
-  }
+  const to = alertRecipient(alert);
+  const recipient = to?.email ?? null;
+  const recipientName = to?.name ?? "there";
 
   const filters = (() => {
     try {

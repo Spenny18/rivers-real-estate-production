@@ -19,16 +19,9 @@ import { Plus, Bell, BellOff, Trash2, Search, Edit3, Send, Eye } from "lucide-re
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { timeAgoShort, formatPriceCompact } from "@/lib/format";
+import { AlertFilterFields, EMPTY_ALERT_FILTERS, type AlertFilters } from "@/components/property-alerts";
 
-interface SavedSearchFilters {
-  q?: string;
-  minPrice?: number;
-  maxPrice?: number;
-  beds?: string;
-  baths?: string;
-  propertyType?: string;
-  neighbourhood?: string;
-}
+type SavedSearchFilters = AlertFilters;
 
 interface SavedSearch {
   id: number;
@@ -45,6 +38,9 @@ interface SavedSearch {
   lastSentAt?: string | null;
   lastMatchCount?: number;
   active?: boolean;
+  /** Set when the alert was set up from a CRM contact (components/property-alerts.tsx). */
+  contactFubId?: string | null;
+  contact?: { name: string | null; email: string | null } | null;
 }
 
 interface LeadRow {
@@ -54,15 +50,7 @@ interface LeadRow {
   status: string;
 }
 
-const EMPTY_FILTERS: SavedSearchFilters = {
-  q: "",
-  minPrice: undefined,
-  maxPrice: undefined,
-  beds: "any",
-  baths: "any",
-  propertyType: "any",
-  neighbourhood: "",
-};
+const EMPTY_FILTERS: SavedSearchFilters = EMPTY_ALERT_FILTERS;
 
 export default function AdminSavedSearchesPage() {
   const qc = useQueryClient();
@@ -313,7 +301,15 @@ export default function AdminSavedSearchesPage() {
                       <div className="font-serif text-lg truncate" style={{ letterSpacing: "-0.01em" }}>
                         {s.name}
                       </div>
-                      {lead ? (
+                      {s.contactFubId ? (
+                        <a
+                          href={`/admin/crm?contact=${encodeURIComponent(s.contactFubId)}`}
+                          className="block text-[11px] font-display tracking-[0.14em] text-foreground mt-1 hover:underline underline-offset-2"
+                        >
+                          → {(s.contact?.name ?? "CRM contact").toUpperCase()}
+                          {(s.emailRecipient || s.contact?.email) && ` · ${s.emailRecipient || s.contact?.email}`}
+                        </a>
+                      ) : lead ? (
                         <div className="text-[11px] font-display tracking-[0.14em] text-foreground mt-1">
                           → {lead.name.toUpperCase()} · {lead.email}
                         </div>
@@ -364,8 +360,8 @@ export default function AdminSavedSearchesPage() {
                         variant="ghost"
                         size="icon"
                         className="rounded-sm h-8 w-8"
-                        title={s.leadId || s.emailRecipient ? "Send now" : "No recipient — link a lead first"}
-                        disabled={sendNowMutation.isPending || (!s.leadId && !s.emailRecipient)}
+                        title={s.leadId || s.emailRecipient || s.contactFubId ? "Send now" : "No recipient — link a lead first"}
+                        disabled={sendNowMutation.isPending || (!s.leadId && !s.emailRecipient && !s.contactFubId)}
                         onClick={() => sendNowMutation.mutate(s.id)}
                       >
                         <Send className="w-3.5 h-3.5" strokeWidth={1.6} />
@@ -447,7 +443,14 @@ export default function AdminSavedSearchesPage() {
               />
             </div>
 
-            {/* Lead picker — required when emailAlerts is on. */}
+            {editing?.contactFubId ? (
+              <div className="text-[12px] rounded-sm bg-secondary/60 px-3 py-2">
+                Set up for <span className="font-medium">{editing.contact?.name ?? "a CRM contact"}</span>. It emails
+                their current address{editing.contact?.email ? ` (${editing.contact.email})` : ""} unless you type an
+                override below.
+              </div>
+            ) : (
+            /* Lead picker — required when emailAlerts is on. */
             <div>
               <Label className="eyebrow text-muted-foreground">Send alerts to (lead)</Label>
               <Input
@@ -496,6 +499,7 @@ export default function AdminSavedSearchesPage() {
                 search is browsing-only and won't email anyone.
               </p>
             </div>
+            )}
 
             {/* Optional override email */}
             <div>
@@ -561,183 +565,10 @@ export default function AdminSavedSearchesPage() {
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label className="eyebrow text-muted-foreground">Min price</Label>
-                <Input
-                  inputMode="numeric"
-                  value={draft.filters.minPrice ?? ""}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      filters: { ...draft.filters, minPrice: e.target.value ? Number(e.target.value) : undefined },
-                    })
-                  }
-                  placeholder="$"
-                  className="mt-1.5 rounded-sm"
-                />
-              </div>
-              <div>
-                <Label className="eyebrow text-muted-foreground">Max price</Label>
-                <Input
-                  inputMode="numeric"
-                  value={draft.filters.maxPrice ?? ""}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      filters: { ...draft.filters, maxPrice: e.target.value ? Number(e.target.value) : undefined },
-                    })
-                  }
-                  placeholder="$"
-                  className="mt-1.5 rounded-sm"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label className="eyebrow text-muted-foreground">Beds (min)</Label>
-                <Input
-                  value={draft.filters.beds === "any" ? "" : draft.filters.beds ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, filters: { ...draft.filters, beds: e.target.value || "any" } })
-                  }
-                  placeholder="any"
-                  className="mt-1.5 rounded-sm"
-                />
-              </div>
-              <div>
-                <Label className="eyebrow text-muted-foreground">Baths (min)</Label>
-                <Input
-                  value={draft.filters.baths === "any" ? "" : draft.filters.baths ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, filters: { ...draft.filters, baths: e.target.value || "any" } })
-                  }
-                  placeholder="any"
-                  className="mt-1.5 rounded-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Property type</Label>
-              <select
-                value={draft.filters.propertyType ?? "any"}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    filters: { ...draft.filters, propertyType: e.target.value === "any" ? undefined : e.target.value },
-                  })
-                }
-                className="mt-1.5 w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
-              >
-                <option value="any">Any property type</option>
-                <option value="Detached">Detached</option>
-                <option value="Semi-Detached">Semi-Detached</option>
-                <option value="Row/Townhouse">Row / Townhouse</option>
-                <option value="Apartment">Apartment</option>
-                <option value="Duplex">Duplex</option>
-                <option value="Land">Land</option>
-              </select>
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Property sub-types</Label>
-              <CsvCheckboxes
-                value={(draft.filters as any).propertySubTypes ?? ""}
-                onChange={(v) =>
-                  setDraft({
-                    ...draft,
-                    filters: { ...draft.filters, propertySubTypes: v || undefined } as any,
-                  })
-                }
-                options={[
-                  "Detached",
-                  "Semi Detached (Half Duplex)",
-                  "Row/Townhouse",
-                  "Apartment",
-                  "Full Duplex",
-                  "Recreational",
-                ]}
-              />
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Cities</Label>
-              <CsvCheckboxes
-                value={(draft.filters as any).cities ?? ""}
-                onChange={(v) =>
-                  setDraft({
-                    ...draft,
-                    filters: { ...draft.filters, cities: v || undefined } as any,
-                  })
-                }
-                options={[
-                  "Calgary",
-                  "Airdrie",
-                  "Cochrane",
-                  "Okotoks",
-                  "Chestermere",
-                  "Strathmore",
-                  "Rocky View County",
-                  "Foothills County",
-                  "Canmore",
-                  "Banff",
-                ]}
-              />
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Subdivisions</Label>
-              <DistinctCheckboxes
-                field="subdivision"
-                value={(draft.filters as any).subdivisions ?? ""}
-                onChange={(v) =>
-                  setDraft({
-                    ...draft,
-                    filters: { ...draft.filters, subdivisions: v || undefined } as any,
-                  })
-                }
-                placeholder="Search subdivisions…"
-              />
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Districts</Label>
-              <DistinctCheckboxes
-                field="district"
-                value={(draft.filters as any).districts ?? ""}
-                onChange={(v) =>
-                  setDraft({
-                    ...draft,
-                    filters: { ...draft.filters, districts: v || undefined } as any,
-                  })
-                }
-                placeholder="Search districts…"
-              />
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Neighbourhood (legacy)</Label>
-              <Input
-                value={draft.filters.neighbourhood ?? ""}
-                onChange={(e) =>
-                  setDraft({ ...draft, filters: { ...draft.filters, neighbourhood: e.target.value } })
-                }
-                placeholder="Aspen Woods, Upper Mount Royal…"
-                className="mt-1.5 rounded-sm"
-              />
-            </div>
-
-            <div>
-              <Label className="eyebrow text-muted-foreground">Search text</Label>
-              <Input
-                value={draft.filters.q ?? ""}
-                onChange={(e) => setDraft({ ...draft, filters: { ...draft.filters, q: e.target.value } })}
-                placeholder="Address, MLS#, keyword…"
-                className="mt-1.5 rounded-sm"
-              />
-            </div>
+            <AlertFilterFields
+              value={draft.filters}
+              onChange={(filters) => setDraft({ ...draft, filters })}
+            />
 
             <div className="flex items-center justify-between pt-2 border-t border-border">
               <div>
@@ -775,136 +606,5 @@ function FilterChip({ label }: { label: string }) {
     <Badge variant="secondary" className="rounded-sm font-display tracking-[0.1em] text-[10px] uppercase">
       {label}
     </Badge>
-  );
-}
-
-// Toggle a value in a comma-separated string (csv).
-function csvHas(csv: string, value: string): boolean {
-  return csv.split(",").map((s) => s.trim()).includes(value);
-}
-function csvToggle(csv: string, value: string): string {
-  const set = new Set(csv.split(",").map((s) => s.trim()).filter(Boolean));
-  if (set.has(value)) set.delete(value);
-  else set.add(value);
-  return Array.from(set).join(",");
-}
-
-function CsvCheckboxes({
-  options,
-  value,
-  onChange,
-}: {
-  options: string[];
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  return (
-    <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-      {options.map((opt) => {
-        const checked = csvHas(value, opt);
-        return (
-          <label
-            key={opt}
-            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-sm border cursor-pointer text-[12px] transition-colors ${
-              checked
-                ? "bg-foreground text-background border-foreground"
-                : "bg-background border-border hover:bg-secondary/50"
-            }`}
-          >
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 rounded-sm shrink-0"
-              checked={checked}
-              onChange={() => onChange(csvToggle(value, opt))}
-            />
-            <span className="truncate">{opt}</span>
-          </label>
-        );
-      })}
-    </div>
-  );
-}
-
-// Searchable checkbox list — fetches its options from /api/public/mls/distinct.
-function DistinctCheckboxes({
-  field,
-  value,
-  onChange,
-  placeholder = "Search…",
-}: {
-  field: "subdivision" | "district";
-  value: string;
-  onChange: (next: string) => void;
-  placeholder?: string;
-}) {
-  const [search, setSearch] = useState("");
-  const { data } = useQuery<{ values: string[] }>({
-    queryKey: ["/api/public/mls/distinct", field],
-    queryFn: async () => {
-      const r = await apiRequest("GET", `/api/public/mls/distinct?field=${field}`);
-      return r.json();
-    },
-    staleTime: 1000 * 60 * 5,
-  });
-  const all = data?.values ?? [];
-  const selected = value
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const visible = (() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return all;
-    return all.filter((v) => v.toLowerCase().includes(q));
-  })();
-  return (
-    <div className="space-y-2 mt-1.5">
-      <Input
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        placeholder={placeholder}
-        className="h-9 rounded-sm"
-      />
-      <div className="text-[11px] text-muted-foreground tabular-nums">
-        {selected.length} selected · {visible.length} of {all.length} matches
-      </div>
-      <div className="max-h-[180px] overflow-y-auto border border-border rounded-sm divide-y divide-border">
-        {selected
-          .filter((s) => !visible.includes(s))
-          .map((s) => (
-            <label
-              key={`pinned-${s}`}
-              className="flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-[12px] bg-foreground/5"
-            >
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 rounded-sm shrink-0"
-                checked
-                onChange={() => onChange(csvToggle(value, s))}
-              />
-              <span className="truncate">{s}</span>
-              <span className="ml-auto text-[10px] text-muted-foreground italic">selected</span>
-            </label>
-          ))}
-        {visible.slice(0, 150).map((opt) => {
-          const checked = selected.includes(opt);
-          return (
-            <label
-              key={opt}
-              className={`flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-[12px] ${
-                checked ? "bg-foreground/5" : "hover:bg-secondary/40"
-              }`}
-            >
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 rounded-sm shrink-0"
-                checked={checked}
-                onChange={() => onChange(csvToggle(value, opt))}
-              />
-              <span className="truncate">{opt}</span>
-            </label>
-          );
-        })}
-      </div>
-    </div>
   );
 }
