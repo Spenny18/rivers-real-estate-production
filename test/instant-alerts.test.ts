@@ -1,0 +1,138 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "instant-alerts-"));
+process.env.DB_PATH = path.join(dir, "test.db");
+process.env.RESEND_API_KEY = "re_test";
+process.env.RESEND_FROM_EMAIL = "alerts@example.test";
+process.env.SPENCER_NOTIFY_EMAIL = "";
+process.env.PUBLIC_ORIGIN = "https://riversrealestate.ca";
+
+// A fake Resend: records every email and says yes.
+const emails: Array<{ to: string; subject: string; html: string }> = [];
+globalThis.fetch = (async (url: any, init: any) => {
+  if (String(url).includes("api.resend.com")) {
+    const b = JSON.parse(init.body);
+    emails.push({ to: b.to[0], subject: b.subject, html: b.html });
+    return new Response(JSON.stringify({ id: `em_${emails.length}` }), { status: 200 });
+  }
+  return new Response("{}", { status: 404 });
+}) as any;
+
+const { storage, sqlite } = await import("../server/storage");
+const { runInstantAlerts, runLeadAlertCycle } = await import("../server/lead-alert-cron");
+
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+
+function listing(id: string, opts: { price?: number; hood?: string; createdAt?: string } = {}) {
+  const at = opts.createdAt ?? new Date().toISOString();
+  return storage.upsertMlsListing({
+    id,
+    mlsNumber: id,
+    status: "Active",
+    listPrice: opts.price ?? 900_000,
+    fullAddress: `${id} Test Street SW`,
+    neighbourhood: opts.hood ?? "Aspen Woods",
+    syncedAt: at,
+    createdAt: at,
+  } as any);
+}
+
+function alert(over: any = {}) {
+  const a = storage.createSavedSearch({
+    userId: 1,
+    emailRecipient: "buyer@example.test",
+    name: "Aspen Woods homes",
+    filters: { neighbourhood: "Aspen Woods" },
+    frequency: "instant",
+    ...over,
+  });
+  // Created an hour ago, so listings from before then are history.
+  sqlite.prepare(`UPDATE saved_searches SET created_at = ? WHERE id = ?`).run(over.createdAt ?? ago(60), a.id);
+  return storage.getSavedSearchById(a.id)!;
+}
+
+beforeEach(() => {
+  emails.length = 0;
+  sqlite.exec(`DELETE FROM saved_searches; DELETE FROM mls_listings; DELETE FROM mls_price_history;`);
+});
+
+test("a re-sync keeps the date a listing first appeared", () => {
+  const first = listing("L1", { createdAt: ago(600) });
+  const again = listing("L1"); // the sync stamps every row with "now"
+  assert.equal(again.createdAt, first.createdAt);
+  assert.ok(again.syncedAt > first.syncedAt);
+});
+
+test("an instant alert emails new matches, then nothing until something changes", async () => {
+  listing("OLD", { createdAt: ago(600) }); // before the alert existed
+  listing("ELSEWHERE", { hood: "Bowness" }); // doesn't match
+  const a = alert();
+  listing("NEW1");
+
+  const r1 = await runInstantAlerts();
+  assert.deepEqual(r1, { scanned: 1, sent: 1, skipped: 0, errors: 0 });
+  assert.equal(emails.length, 1);
+  assert.equal(emails[0].to, "buyer@example.test");
+  assert.equal(emails[0].subject, "1 new listing for Aspen Woods homes");
+  assert.match(emails[0].html, /NEW1 Test Street/);
+  assert.doesNotMatch(emails[0].html, /OLD Test Street|ELSEWHERE/);
+  assert.match(emails[0].html, /since my last email/);
+  const afterFirst = storage.getSavedSearchById(a.id)!;
+  assert.ok(afterFirst.lastSentAt);
+  assert.equal(afterFirst.lastMatchCount, 1);
+
+  // The next sync re-upserts the same listings: nothing new, no email, and
+  // the watermark stays put.
+  listing("NEW1");
+  listing("OLD");
+  const r2 = await runInstantAlerts();
+  assert.deepEqual(r2, { scanned: 1, sent: 0, skipped: 1, errors: 0 });
+  assert.equal(emails.length, 1);
+  assert.equal(storage.getSavedSearchById(a.id)!.lastSentAt, afterFirst.lastSentAt);
+
+  // A price cut on an old listing and a brand-new listing go out together,
+  // and NEW1 isn't sent again.
+  listing("OLD", { price: 850_000 });
+  listing("NEW2");
+  const r3 = await runInstantAlerts();
+  assert.equal(r3.sent, 1);
+  assert.equal(emails.length, 2);
+  assert.match(emails[1].html, /NEW2 Test Street/);
+  assert.match(emails[1].html, /OLD Test Street/);
+  assert.doesNotMatch(emails[1].html, /NEW1 Test Street/);
+  assert.equal(storage.getSavedSearchById(a.id)!.lastMatchCount, 2);
+});
+
+test("a price increase isn't a match", async () => {
+  listing("UP", { createdAt: ago(600) });
+  alert();
+  listing("UP", { price: 950_000 });
+  const r = await runInstantAlerts();
+  assert.equal(r.skipped, 1);
+  assert.equal(emails.length, 0);
+});
+
+test("only active instant alerts with email on run after a sync", async () => {
+  alert({ name: "paused", active: false });
+  alert({ name: "no email", emailAlerts: false });
+  alert({ name: "daily", frequency: "daily" });
+  alert({ name: "live" });
+  listing("NEW1");
+  const r = await runInstantAlerts();
+  assert.equal(r.scanned, 1);
+  assert.equal(emails.length, 1);
+  assert.match(emails[0].subject, /for live$/);
+});
+
+test("the hourly cadence cron still leaves instant alerts to the sync", async () => {
+  alert();
+  listing("NEW1");
+  assert.equal(storage.dueSavedSearches().length, 0);
+  const r = await runLeadAlertCycle();
+  assert.equal(r.scanned, 0);
+  assert.equal(emails.length, 0);
+});

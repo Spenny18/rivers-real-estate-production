@@ -1,8 +1,9 @@
 // Lead-alert email cron.
 //
 // Hourly loop:
-//   1. Fetch every alert that's "due" per its frequency cadence (or instant
-//      alerts that match a listing synced/changed within the last hour).
+//   1. Fetch every alert that's "due" per its frequency cadence. Instant
+//      alerts aren't on a cadence: runInstantAlerts() runs them after each
+//      MLS sync finishes.
 //   2. For each alert, run the lead's filter set against marketSnapshot()
 //      with daysBack = the cadence window (1 / 7 / 30) and pull recent
 //      new listings + price reductions.
@@ -29,9 +30,14 @@ let timer: NodeJS.Timeout | null = null;
 // manual "Send now" button. The `force` flag bypasses the empty-digest skip
 // so the manual send always attempts to deliver (even if 0 matches), giving
 // Spencer immediate feedback that the wire is working.
+//
+// `since` (an ISO time) switches from the frequency's daysBack window to
+// "everything new or reduced after this moment", and always skips when
+// nothing matches. Instant alerts run this way after each MLS sync, with
+// since = the alert's lastSentAt, so no listing is emailed twice.
 export async function processAlert(
   alert: any,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; since?: string } = {},
 ): Promise<{ status: "sent" | "skipped" | "error"; matches?: number; error?: string }> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { status: "skipped", error: "RESEND_API_KEY not set" };
@@ -52,9 +58,19 @@ export async function processAlert(
     try { return JSON.parse(alert.filters); } catch { return {}; }
   })();
   const daysBack = FREQ_DAYS[alert.frequency] ?? 1;
-  const snap = storage.marketSnapshot({ filters, daysBack });
+  const since = opts.since;
+  // Taken before the snapshot: anything that lands while the email is sending
+  // falls after the new watermark and goes in the next run.
+  const snapshotAt = new Date().toISOString();
+  const snap = storage.marketSnapshot(since ? { filters, since } : { filters, daysBack });
   const alertType = alert.alertType ?? "listings";
   const totalMatches = snap.newListings + snap.priceReductions;
+
+  // Since-mode: nothing new or reduced, nothing to say. lastSentAt is left
+  // alone so it stays the watermark for the next run.
+  if (since && totalMatches === 0) {
+    return { status: "skipped", matches: 0 };
+  }
 
   // Cron-only auto-skip for empty digests on short cadences. Manual sends
   // pass force=true so the email goes out regardless (subject + body still
@@ -114,6 +130,7 @@ export async function processAlert(
         priceReductions: snap.priceReductions,
       },
       daysBack,
+      period: since ? "since my last email" : undefined,
     });
     subject =
       snap.newListings > 0
@@ -133,7 +150,7 @@ export async function processAlert(
 
   if (result.ok) {
     storage.updateSavedSearch(alert.id, {
-      lastSentAt: new Date().toISOString(),
+      lastSentAt: since ? snapshotAt : new Date().toISOString(),
       lastMatchCount: totalMatches,
     });
     console.log(`[alerts] sent #${alert.id} (${alertType}) to ${recipient} (matches=${totalMatches})`);
@@ -141,6 +158,47 @@ export async function processAlert(
   }
   console.error(`[alerts] send failed #${alert.id}:`, result.error);
   return { status: "error", error: result.error, matches: totalMatches };
+}
+
+// Instant alerts: run after each MLS sync completes (server/rets-sync.ts).
+// Each active instant alert with email on gets the listings that are new or
+// reduced since its lastSentAt (or since it was created, if it has never
+// sent), and is skipped when there are none.
+let instantRunning = false;
+export async function runInstantAlerts(): Promise<{
+  scanned: number;
+  sent: number;
+  skipped: number;
+  errors: number;
+}> {
+  const totals = { scanned: 0, sent: 0, skipped: 0, errors: 0 };
+  if (!process.env.RESEND_API_KEY) {
+    console.log("[alerts] RESEND_API_KEY not set — skipping instant alerts");
+    return totals;
+  }
+  if (instantRunning) return totals;
+  instantRunning = true;
+  try {
+    for (const alert of storage.instantSavedSearches() as any[]) {
+      totals.scanned++;
+      const since = alert.lastSentAt || alert.createdAt;
+      try {
+        const r = await processAlert(alert, { since });
+        if (r.status === "sent") totals.sent++;
+        else if (r.status === "skipped") totals.skipped++;
+        else totals.errors++;
+      } catch (e: any) {
+        totals.errors++;
+        console.error(`[alerts] instant #${alert.id} failed:`, e?.message ?? e);
+      }
+    }
+  } finally {
+    instantRunning = false;
+  }
+  if (totals.scanned > 0) {
+    console.log(`[alerts] instant done — scanned=${totals.scanned} sent=${totals.sent} skipped=${totals.skipped} errors=${totals.errors}`);
+  }
+  return totals;
 }
 
 export async function runLeadAlertCycle(): Promise<{

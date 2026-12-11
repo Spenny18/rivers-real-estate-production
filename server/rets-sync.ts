@@ -16,6 +16,7 @@ import { sqlite, storage } from "./storage";
 import type { InsertMlsListing } from "@shared/schema";
 import { propertyFields, optionalSelect, candidateFields } from "./rets-fields";
 import { DETAIL_FIELDS, upsertListingDetails } from "./listing-details";
+import { runInstantAlerts } from "./lead-alert-cron";
 import { withBusyRetry } from "./db-retry";
 
 const CALGARY_NEIGHBOURHOOD_HINTS: Array<[RegExp, string]> = [
@@ -365,6 +366,13 @@ export async function runSync(): Promise<{
       removed,
     });
     console.log(`[mls-sync] run #${run.id} done: fetched=${fetched} upserted=${upserted} removed=${removed}`);
+    // Instant saved-search alerts go out as soon as new listings land. A
+    // failure here is the alerts' problem, not the sync's.
+    try {
+      await runInstantAlerts();
+    } catch (e: any) {
+      console.error("[mls-sync] instant alerts failed:", e?.message ?? e);
+    }
     return { status: "success", fetched, upserted, removed };
   } catch (err: any) {
     const message = err instanceof RetsAuthError

@@ -84,7 +84,7 @@ import type {
 } from "@shared/schema";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import Database from "better-sqlite3";
-import { eq, desc, and, gte, lte, like, sql, or, asc, inArray, getTableColumns } from "drizzle-orm";
+import { eq, desc, and, gt, gte, lte, like, sql, or, asc, inArray, getTableColumns } from "drizzle-orm";
 import { assignMlsAliasSlugLookup, assignMlsSeoSlugs } from "@shared/mls-url";
 import { stripSiteName } from "@shared/blog-title";
 
@@ -1968,6 +1968,10 @@ export class DatabaseStorage implements IStorage {
         ...data,
         syncedAt: now,
       };
+      // created_at is when the listing first appeared in the feed: instant
+      // alerts read it to find listings that are new since their last email.
+      // The sync stamps every normalized row with "now", so keep the original.
+      delete patch.createdAt;
       if (priceChanged) {
         patch.previousPrice = existing.listPrice;
         patch.priceChangedAt = now;
@@ -3626,6 +3630,15 @@ export class DatabaseStorage implements IStorage {
       return now.getTime() - new Date(s.lastSentAt).getTime() >= lim;
     });
   }
+  // Instant saved searches: active, email alerts on, frequency 'instant'.
+  // They aren't on a cadence; they run after each MLS sync finishes.
+  instantSavedSearches(): SavedSearch[] {
+    return db
+      .select()
+      .from(savedSearches)
+      .all()
+      .filter((s: any) => s.emailAlerts && s.active !== false && (s.instant || s.frequency === "instant"));
+  }
   listSavedSearchesByLead(leadId: number): SavedSearch[] {
     return db
       .select()
@@ -3641,9 +3654,14 @@ export class DatabaseStorage implements IStorage {
   // ---- Market snapshot ---------------------------------------------------
   // Returns counts of: new listings, sold, terminated/expired/withdrawn, and
   // price reductions matching `filters` over the last `daysBack` days.
+  // With `since` (an ISO time), the window is instead everything after that
+  // moment, and a "new listing" is one that first appeared in the feed after
+  // it (created_at), not merely re-synced — instant alerts use this so each
+  // email carries only what is new or reduced since the last one.
   marketSnapshot(opts: {
     filters?: any;
     daysBack?: number;
+    since?: string;
   }): {
     newListings: number;
     sold: number;
@@ -3657,7 +3675,8 @@ export class DatabaseStorage implements IStorage {
     };
   } {
     const daysBack = opts.daysBack ?? 30;
-    const cutoff = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
+    const since = opts.since ? new Date(opts.since).toISOString() : null;
+    const cutoff = since ?? new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
 
     // Pull a candidate set using the same filter semantics as searchMlsListings
     // BUT without the status=Active default — we want to also include sold
@@ -3719,7 +3738,7 @@ export class DatabaseStorage implements IStorage {
 
     // 1) new listings — synced after cutoff and currently Active
     const newListings = candidates.filter(
-      (l) => l.status === "Active" && l.syncedAt > cutoff,
+      (l) => l.status === "Active" && (since ? l.createdAt > since : l.syncedAt > cutoff),
     );
 
     // 2) sold — closed within the window per the sales history. The feed sync
@@ -3752,7 +3771,7 @@ export class DatabaseStorage implements IStorage {
     const priceReductionRows = db
       .select()
       .from(mlsPriceHistory)
-      .where(gte(mlsPriceHistory.changedAt, cutoff))
+      .where(since ? gt(mlsPriceHistory.changedAt, since) : gte(mlsPriceHistory.changedAt, cutoff))
       .all();
     const reductionByListing = new Map<string, MlsPriceHistory>();
     for (const h of priceReductionRows) {
