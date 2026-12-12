@@ -549,6 +549,10 @@ export interface BookingEmailData {
   answer?: string | null;
   manageUrl: string;
   origin: string;
+  /** The invitee will get a text reminder before the meeting (server/showing-reminders.ts). */
+  remindByText?: boolean;
+  /** server/email-prefs.ts preferencesUrl(): where they can turn reminders off. */
+  preferencesUrl?: string | null;
 }
 
 function bookingShell(opts: {
@@ -618,7 +622,9 @@ export function buildBookingConfirmationHtml(d: BookingEmailData): string {
   return bookingShell({
     eyebrow: "BOOKING CONFIRMED",
     heading: `You're on the calendar, ${escapeAttr(firstName)}.`,
-    intro: `Your ${escapeAttr(d.eventName.toLowerCase())} with Spencer Rivers is confirmed. A calendar invitation is attached to this thread — add it so you get a reminder.`,
+    intro: `Your ${escapeAttr(d.eventName.toLowerCase())} with Spencer Rivers is confirmed. A calendar invitation is on its way to this address. Add it to your calendar so the time is saved.${
+      d.remindByText ? " I'll also text you a reminder before we meet." : ""
+    }`,
     accent: BRAND.forest,
     origin: d.origin,
     body: `
@@ -628,7 +634,17 @@ export function buildBookingConfirmationHtml(d: BookingEmailData): string {
       </td></tr>
       <tr><td style="padding:16px 36px 8px;">
         <p style="font-size:13px;color:${BRAND.mute};line-height:1.6;margin:0;">Plans change — no hard feelings. Use the link above and the slot goes straight back into the calendar.</p>
-      </td></tr>`,
+      </td></tr>${
+        d.remindByText && d.preferencesUrl
+          ? `
+      <tr><td style="padding:10px 36px 8px;">
+        <p style="font-size:11px;color:${BRAND.mute};line-height:1.6;margin:0;">
+          Don't want a reminder text? Turn reminders off in your
+          <a href="${escapeAttr(d.preferencesUrl)}" style="color:${BRAND.mute};">email preferences</a>.
+        </p>
+      </td></tr>`
+          : ""
+      }`,
   });
 }
 

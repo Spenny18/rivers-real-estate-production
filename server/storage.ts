@@ -1393,6 +1393,24 @@ try {
   console.error("[migration] failed to add google_event_id column:", err);
 }
 
+// Bookings: text reminder tracking (idempotent).
+try {
+  const cols = sqlite.prepare("PRAGMA table_info(bookings)").all() as Array<{ name: string }>;
+  if (cols.length > 0) {
+    const existing = new Set(cols.map((c) => c.name));
+    const add: Array<[string, string]> = [
+      ["notify_invitee", "INTEGER NOT NULL DEFAULT 1"],
+      ["reminder_sent_at", "TEXT"],
+      ["reminder_error", "TEXT"],
+    ];
+    for (const [name, type] of add) {
+      if (!existing.has(name)) sqlite.exec(`ALTER TABLE bookings ADD COLUMN ${name} ${type}`);
+    }
+  }
+} catch (err) {
+  console.error("[migration] failed to add booking reminder columns:", err);
+}
+
 // Saved-searches table additions for unified alerts (idempotent).
 try {
   const cols = sqlite.prepare("PRAGMA table_info(saved_searches)").all() as Array<{ name: string }>;

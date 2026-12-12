@@ -940,6 +940,11 @@ export const bookings = sqliteTable("bookings", {
   // Optional MLS/listing context when booked from a property page.
   listingId: text("listing_id"),
   source: text("source").notNull().default("booking_page"),
+  // Text reminder before the meeting (server/showing-reminders.ts). Off when
+  // the agent booked it with "notify" unticked.
+  notifyInvitee: integer("notify_invitee", { mode: "boolean" }).notNull().default(true),
+  reminderSentAt: text("reminder_sent_at"),
+  reminderError: text("reminder_error"),
   createdAt: text("created_at")
     .notNull()
     .$defaultFn(() => new Date().toISOString()),

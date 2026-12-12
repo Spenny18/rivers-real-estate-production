@@ -17,6 +17,7 @@ import {
   collectBusy,
   computeSlots,
   formatInZone,
+  icsSequenceNow,
   isSlotBookable,
   isValidTimeZone,
   locationLabel,
@@ -33,7 +34,9 @@ import {
   buildBookingCancellationHtml,
   buildBookingRescheduleHtml,
   type BookingEmailData,
+  type SendEmailInput,
 } from "./email";
+import { preferencesUrl } from "./email-prefs";
 import { googleRedirectUri, publicOrigin, publicOriginConfigured } from "./origin";
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -104,6 +107,9 @@ function emailData(
     answer: b.answer,
     manageUrl: `${origin()}/book/manage/${b.uid}`,
     origin: origin(),
+    // A text reminder goes out only with a phone number to send it to.
+    remindByText: !!b.phone?.trim() && b.notifyInvitee !== false,
+    preferencesUrl: preferencesUrl(b.email),
   };
 }
 
@@ -144,6 +150,36 @@ async function unmirrorFromGoogle(booking: Booking): Promise<void> {
   } catch (e: any) {
     console.warn("[booking] google delete failed:", e?.message);
   }
+}
+
+/**
+ * The calendar invite that rides on the invitee's email. When the booking is
+ * on Google Calendar, Google already emails them its own invite (and its own
+ * update or cancellation), so a second copy would land twice on their calendar.
+ * `kind` "cancel" is checked before the Google event is removed, so pass the
+ * booking as it was before cancelling.
+ */
+export function calendarAttachment(
+  b: Booking,
+  et: BookingEventType,
+  kind: "invite" | "update" | "cancel",
+): SendEmailInput["attachments"] {
+  if (b.googleEventId) return undefined;
+  const ics = buildIcs({
+    booking: kind === "cancel" ? { ...b, status: "cancelled" } : b,
+    eventType: et,
+    organizerName: agentUser()?.name ?? "Spencer Rivers",
+    organizerEmail: agentEmail(),
+    origin: origin(),
+    sequence: kind === "invite" ? 0 : icsSequenceNow(),
+  });
+  return [
+    {
+      filename: kind === "cancel" ? "cancel.ics" : "invite.ics",
+      content: Buffer.from(ics, "utf8").toString("base64"),
+      contentType: `text/calendar; charset=utf-8; method=${kind === "cancel" ? "CANCEL" : "REQUEST"}`,
+    },
+  ];
 }
 
 function toInt(v: unknown, fallback: number): number {
@@ -329,6 +365,7 @@ export function registerBookingRoutes(
       subject: `Confirmed: ${et.name} — ${formatInZone(synced.startsAt, inviteeTz)}`,
       html: buildBookingConfirmationHtml(d),
       replyTo: agentEmail(),
+      attachments: calendarAttachment(synced, et, "invite"),
     }).catch((e) => console.warn("[booking] confirmation email failed:", e?.message));
     sendEmail({
       to: agentEmail(),
@@ -377,6 +414,7 @@ export function registerBookingRoutes(
     if (b.status === "cancelled") return res.json(publicBooking(b, et));
 
     const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 500) : null;
+    const cancelIcs = calendarAttachment(b, et, "cancel");
     await unmirrorFromGoogle(b);
     const updated =
       storage.updateBooking(b.id, {
@@ -397,6 +435,7 @@ export function registerBookingRoutes(
         bookAgainUrl,
       }),
       replyTo: agentEmail(),
+      attachments: cancelIcs,
     }).catch(() => {});
     sendEmail({
       to: agentEmail(),
@@ -466,6 +505,9 @@ export function registerBookingRoutes(
         startsAt: new Date(startMs).toISOString(),
         endsAt: new Date(startMs + et.durationMinutes * 60_000).toISOString(),
         status: "confirmed",
+        // A new time earns a new reminder.
+        reminderSentAt: null,
+        reminderError: null,
       }) ?? b;
     updated = await mirrorToGoogle(updated, et);
 
@@ -477,6 +519,7 @@ export function registerBookingRoutes(
         previousWhenLabel,
       }),
       replyTo: agentEmail(),
+      attachments: calendarAttachment(updated, et, "update"),
     }).catch(() => {});
     sendEmail({
       to: agentEmail(),
@@ -564,6 +607,7 @@ export function registerBookingRoutes(
     }
 
     if (status === "cancelled" && b.status !== "cancelled") {
+      const cancelIcs = et ? calendarAttachment(b, et, "cancel") : undefined;
       await unmirrorFromGoogle(b);
       const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 500) : null;
       const updated = storage.updateBooking(id, {
@@ -583,6 +627,7 @@ export function registerBookingRoutes(
             bookAgainUrl: `${origin()}/book/${et.slug}`,
           }),
           replyTo: agentEmail(),
+          attachments: cancelIcs,
         }).catch(() => {});
       }
       return res.json(updated);
@@ -843,6 +888,8 @@ export function registerBookingRoutes(
       status: "confirmed",
       listingId: input.listingId?.trim() || null,
       source: "admin",
+      // "Don't notify" also means no text reminder.
+      notifyInvitee: req.body?.notify !== false,
     });
     const synced = await mirrorToGoogle(booking, et);
     if (req.body?.notify !== false) {
@@ -851,6 +898,7 @@ export function registerBookingRoutes(
         subject: `Confirmed: ${et.name} — ${formatInZone(synced.startsAt, synced.timezone)}`,
         html: buildBookingConfirmationHtml(emailData(synced, et, synced.timezone)),
         replyTo: agentEmail(),
+        attachments: calendarAttachment(synced, et, "invite"),
       }).catch(() => {});
     }
     res.status(201).json(synced);

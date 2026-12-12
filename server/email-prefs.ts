@@ -6,7 +6,8 @@
 //   market_reports         the monthly community market report (community-report-subs.ts)
 //   newsletter             the Calgary market update (newsletter.ts)
 //   property_alerts        saved-search alerts: new listings and price drops (lead-alert-cron.ts)
-//   appointment_reminders  the reminder before a showing (showing-reminders.ts)
+//   appointment_reminders  the text reminder before a showing or booked meeting
+//                          (showing-reminders.ts)
 //
 // Confirmations, changes and cancellations of a booked showing or meeting are
 // transactional and always go out; they carry the "manage preferences" link so
@@ -57,7 +58,7 @@ export const EMAIL_CATEGORIES = [
   {
     key: "appointment_reminders",
     label: "Appointment reminders",
-    description: "A reminder before a showing. Confirmations and changes to a booking always come through.",
+    description: "A text reminder before a showing or meeting. Confirmations and changes to a booking always come through.",
   },
 ] as const;
 
