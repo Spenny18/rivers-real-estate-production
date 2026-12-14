@@ -166,8 +166,17 @@ app.use((req, res, next) => {
       : undefined;
     const listing = migrated
       ?? storage.getMlsListingById(req.params.segment)
-      ?? storage.getMlsListingByLegacySeoSlug(req.params.segment);
+      ?? storage.getMlsListingByLegacySeoSlug(req.params.segment)
+      ?? storage.getMlsListingBySeoSlug(req.params.segment);
     if (!listing) return next();
+    // An expired or withdrawn listing whose home is listed again under a new
+    // MLS number goes to the current listing, so an old link never shows a
+    // stale price. Temporary: if the new listing comes off too, the old page
+    // is the right answer again. A sale stays on its own page (it's history).
+    if (!storage.getMlsSale(listing.id)) {
+      const current = storage.getMlsRelisting(listing);
+      if (current) return res.redirect(302, `/mls/${storage.getMlsSeoSlug(current)}`);
+    }
     // An alias generator can resolve a slug that is already canonical (a
     // listing whose address produces one unambiguous base slug gets the same
     // string from every format). Redirecting that to itself is an infinite

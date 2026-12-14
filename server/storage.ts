@@ -1598,6 +1598,7 @@ try {
     CREATE INDEX IF NOT EXISTS idx_mls_status_subdivision_lower ON mls_listings(status, lower(subdivision));
     CREATE INDEX IF NOT EXISTS idx_mls_status_city ON mls_listings(status, city);
     CREATE INDEX IF NOT EXISTS idx_mls_status_geo ON mls_listings(status, lat, lng);
+    CREATE INDEX IF NOT EXISTS idx_mls_status_address ON mls_listings(status, lower(trim(full_address)));
   `);
   // Planner statistics (sqlite_stat1) were lost in the 2026-10-12 restore and
   // new indexes need them to be chosen well. analysis_limit samples each
@@ -2059,6 +2060,34 @@ export class DatabaseStorage implements IStorage {
            FROM mls_history WHERE id = ? AND status = 'S'`,
       )
       .get(id) as any;
+  }
+  /**
+   * Why a listing left the market, when the off-market history knows:
+   * X Expired, W Withdrawn, T Terminated (S, a sale, is getMlsSale).
+   */
+  getMlsOffMarket(id: string): { status: "Expired" | "Withdrawn" | "Terminated"; date: string | null } | undefined {
+    const r = sqlite
+      .prepare(`SELECT status, COALESCE(off_market_date, substr(status_changed_at, 1, 10)) AS date FROM mls_history WHERE id = ? AND status IN ('X', 'W', 'T')`)
+      .get(id) as { status: "X" | "W" | "T"; date: string | null } | undefined;
+    if (!r) return undefined;
+    const label = { X: "Expired", W: "Withdrawn", T: "Terminated" } as const;
+    return { status: label[r.status], date: r.date };
+  }
+  /**
+   * The home's current listing, when the one given is off the market and the
+   * same address has been listed again: an expired listing relisted under a
+   * new MLS number. Same street address and city, still Active.
+   */
+  getMlsRelisting(listing: Pick<MlsListing, "id" | "status" | "fullAddress" | "city">): MlsListing | undefined {
+    if ((listing.status ?? "").toLowerCase() === "active" || !listing.fullAddress?.trim()) return undefined;
+    const row = sqlite
+      .prepare(
+        `SELECT id FROM mls_listings
+          WHERE lower(trim(full_address)) = lower(trim(?)) AND lower(city) = lower(?) AND status = 'Active' AND id != ?
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(listing.fullAddress, listing.city ?? "", listing.id) as { id: string } | undefined;
+    return row ? this.getMlsListingById(row.id) : undefined;
   }
   getMlsListingById(id: string): MlsListing | undefined {
     return db.select().from(mlsListings).where(eq(mlsListings.id, id)).get();
