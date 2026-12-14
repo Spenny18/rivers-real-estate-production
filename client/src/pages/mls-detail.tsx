@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { trackListingView } from "@/lib/activity-tracker";
-import { Link, useRoute } from "wouter";
+import { Link, useLocation, useRoute } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -474,6 +474,16 @@ function MlsDetailBody({ listing }: { listing: PublicMlsListingDetail }) {
   const status = (listing.status ?? "").toLowerCase();
   const isSold = status === "sold";
   const isPending = status === "pending" || status === "conditional";
+  // Expired, withdrawn, terminated, or dropped from the feed without a reason.
+  const isOffMarket = !isSold && !isPending && status !== "active";
+  const offMarketLabel = status === "removed" || !listing.status ? "Off market" : listing.status;
+  // An old listing for a home that's on the market again: go to the current
+  // one. The server redirects page loads; this covers in-app navigation.
+  const [, navigate] = useLocation();
+  const relisted = isOffMarket ? listing.relistedAs : null;
+  useEffect(() => {
+    if (relisted) navigate(`/mls/${relisted.seoSlug}`, { replace: true });
+  }, [relisted?.seoSlug]); // eslint-disable-line react-hooks/exhaustive-deps
   // Soft-gate state: signed-in portal users + legacy quick-unlock users
   // see the full page. Everyone else gets a gated preview.
   const isPageUnlocked = useIsUnlocked();
@@ -549,9 +559,9 @@ function MlsDetailBody({ listing }: { listing: PublicMlsListingDetail }) {
                 (e.target as HTMLImageElement).src = FALLBACK_HERO;
               }}
             />
-            {(isSold || isPending) && (
+            {(isSold || isPending || isOffMarket) && (
               <div className="absolute top-4 left-4 px-3 py-1.5 bg-black text-white font-display text-[11px] tracking-[0.22em]">
-                {isSold ? "SOLD" : "PENDING"}
+                {isSold ? "SOLD" : isPending ? "PENDING" : offMarketLabel.toUpperCase()}
               </div>
             )}
             <div className="absolute bottom-4 right-4 inline-flex items-center gap-2 px-3 py-1.5 bg-black/70 backdrop-blur text-white font-display text-[10px] tracking-[0.22em]">
@@ -612,6 +622,29 @@ function MlsDetailBody({ listing }: { listing: PublicMlsListingDetail }) {
             >
               {isSold && listing.soldPrice != null ? formatPrice(listing.soldPrice) : formatPrice(listing.listPrice)}
             </div>
+            {isOffMarket && (
+              <div className="mt-4 border-l-2 border-foreground bg-secondary/60 px-4 py-3 text-sm" data-testid="text-off-market">
+                <div className="font-medium">
+                  No longer on the market
+                  {status !== "removed" ? ` · ${listing.status}` : ""}
+                  {listing.offMarketDate
+                    ? ` ${new Date(`${listing.offMarketDate}T12:00:00`).toLocaleDateString("en-CA", { month: "long", day: "numeric", year: "numeric" })}`
+                    : ""}
+                </div>
+                <div className="text-muted-foreground mt-0.5">
+                  {listing.relistedAs ? (
+                    <>
+                      This home is listed again at {formatPrice(listing.relistedAs.listPrice)}.{" "}
+                      <Link href={`/mls/${listing.relistedAs.seoSlug}`} className="underline text-foreground" data-testid="link-current-listing">
+                        See the current listing
+                      </Link>
+                    </>
+                  ) : (
+                    <>The price shown was its last asking price. Ask Spencer about this home or similar ones nearby.</>
+                  )}
+                </div>
+              </div>
+            )}
             {isSold && (
               <div className="mt-2 text-sm text-muted-foreground" data-testid="text-sold-detail">
                 {listing.soldPrice != null ? (
@@ -689,7 +722,7 @@ function MlsDetailBody({ listing }: { listing: PublicMlsListingDetail }) {
                 {listing.propertySubType && (
                   <Fact label="Style" value={listing.propertySubType} />
                 )}
-                <Fact label="Status" value={listing.status} />
+                <Fact label="Status" value={isOffMarket ? offMarketLabel : listing.status} />
                 {listing.bedsAbove != null && (
                   <Fact
                     label="Beds above grade"

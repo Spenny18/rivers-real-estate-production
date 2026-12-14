@@ -49,6 +49,10 @@ export interface PublicMlsListing {
 
 export interface PublicMlsListingDetail extends PublicMlsListing {
   similar: PublicMlsListing[];
+  /** YYYY-MM-DD the listing expired / was withdrawn or terminated, when known. */
+  offMarketDate?: string | null;
+  /** Off the market, but the home has been listed again under a new MLS number. */
+  relistedAs?: { id: string; seoSlug: string; listPrice: number } | null;
 }
 
 export interface PublicNeighbourhood {

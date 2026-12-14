@@ -2129,9 +2129,18 @@ export async function registerRoutes(
         }
       : {};
     if (sale) res.set("Cache-Control", "private, no-store");
+    // Off the market without a sale: say why when the history knows (Expired,
+    // Withdrawn, Terminated), and point at the home's current listing if it
+    // has been listed again under a new MLS number.
+    const offMarket = !sale && listing.status !== "Active" ? storage.getMlsOffMarket(listing.id) : undefined;
+    const relisting = listing.status !== "Active" ? storage.getMlsRelisting(listing) : undefined;
     res.json({
       ...listing,
+      ...(offMarket ? { status: offMarket.status, offMarketDate: offMarket.date } : {}),
       ...soldFields,
+      relistedAs: relisting
+        ? { id: relisting.id, seoSlug: storage.getMlsSeoSlug(relisting), listPrice: relisting.listPrice }
+        : null,
       seoSlug: storage.getMlsSeoSlug(listing),
       gallery: safeParse(listing.gallery as any),
       features: safeParse(listing.features as any),
