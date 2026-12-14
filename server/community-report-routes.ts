@@ -73,7 +73,10 @@ export function registerCommunityReportRoutes(app: Express, deps: { requireAuth:
   /** Send this month's report now, rendering it if needed. */
   app.post("/api/admin/community-report-subs/:id/send", requireAuth, async (req, res) => {
     const r = await sendSub(Number(req.params.id), { render: true });
-    if (r.status !== "sent") return res.status(r.error === "Subscription not found" ? 404 : 500).json({ message: r.error ?? "Not sent" });
+    if (r.status !== "sent") {
+      const code = r.error === "Subscription not found" ? 404 : r.status === "skipped" ? 409 : 500;
+      return res.status(code).json({ message: r.error ?? "Not sent" });
+    }
     res.json({ ok: true, period: r.period, sub: getSub(Number(req.params.id)) });
   });
 

@@ -473,6 +473,8 @@ export function buildIcs(opts: {
   organizerName: string;
   organizerEmail: string;
   origin: string;
+  /** Bump on every change so calendars replace the earlier copy. */
+  sequence?: number;
 }): string {
   const { booking, eventType } = opts;
   const cancelled = booking.status === "cancelled";
@@ -504,7 +506,7 @@ export function buildIcs(opts: {
     `ORGANIZER;CN=${icsEscape(opts.organizerName)}:mailto:${opts.organizerEmail}`,
     `ATTENDEE;CN=${icsEscape(booking.name)};RSVP=FALSE:mailto:${booking.email}`,
     `STATUS:${cancelled ? "CANCELLED" : "CONFIRMED"}`,
-    `SEQUENCE:${cancelled ? 1 : 0}`,
+    `SEQUENCE:${opts.sequence ?? (cancelled ? 1 : 0)}`,
     "BEGIN:VALARM",
     "TRIGGER:-PT30M",
     "ACTION:DISPLAY",
@@ -515,4 +517,12 @@ export function buildIcs(opts: {
   ];
   // ICS wants CRLF line endings.
   return lines.join("\r\n") + "\r\n";
+}
+
+/**
+ * A SEQUENCE for an update or cancellation that's always higher than the one
+ * before it (minutes since 2024), so no per-booking counter is needed.
+ */
+export function icsSequenceNow(now = Date.now()): number {
+  return Math.max(2, Math.floor((now - Date.UTC(2024, 0, 1)) / 60_000));
 }

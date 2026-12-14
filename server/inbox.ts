@@ -9,7 +9,8 @@
 //                business line's, logged by server/sms.ts)
 //   calls, notes crm_activities (imported from Follow Up Boss, and the app's own)
 //   activity     web_events / tracked_emails (server/tracking.ts)
-//   saved homes  account_favorites / saved_searches (the client portal)
+//   saved homes  account_favorites (the client portal); property alerts are
+//                server/contact-alerts.ts, fetched by the panel itself
 //   showings     tours (server/showings.ts)
 //   transactions crm_deals (FUB) and deals (the app's own)
 // The only state of its own is when each conversation was last read.
@@ -249,9 +250,6 @@ export function contactPanel(contact: { fubId: string; email: string | null; nam
   const accountUser = email
     ? (sqlite.prepare(`SELECT id, lead_id AS leadId FROM account_users WHERE lower(email) = ?`).get(email) as { id: number; leadId: number } | undefined)
     : undefined;
-  const leadIds = email
-    ? (sqlite.prepare(`SELECT id FROM leads WHERE lower(email) = ?`).all(email) as Array<{ id: number }>).map((r) => r.id)
-    : [];
   const favorites = accountUser
     ? (
         sqlite.prepare(`SELECT mls_id AS mlsId, created_at AS createdAt FROM account_favorites WHERE account_user_id = ? ORDER BY created_at DESC LIMIT 30`).all(accountUser.id) as Array<{
@@ -260,18 +258,8 @@ export function contactPanel(contact: { fubId: string; email: string | null; nam
         }>
       ).map((f) => ({ ...resolveShowingListing(f.mlsId), savedAt: f.createdAt }))
     : [];
-  const searchOwners = [
-    ...(accountUser ? [`account_user_id = ${Number(accountUser.id)}`] : []),
-    ...(leadIds.length ? [`lead_id IN (${leadIds.map(Number).join(",")})`] : []),
-  ];
-  const savedSearches = searchOwners.length
-    ? (sqlite
-        .prepare(
-          `SELECT id, name, filters, frequency, active, last_sent_at AS lastSentAt, created_at AS createdAt
-           FROM saved_searches WHERE ${searchOwners.join(" OR ")} ORDER BY created_at DESC LIMIT 20`,
-        )
-        .all() as any[]).map((s) => ({ ...s, active: !!s.active }))
-    : [];
+  // Saved searches / property alerts are fetched by the panel itself
+  // (GET /api/admin/crm/contacts/:fubId/alerts, server/contact-alerts.ts).
 
   // Form submissions on the site.
   const inquiries = email
@@ -316,7 +304,7 @@ export function contactPanel(contact: { fubId: string; email: string | null; nam
     })),
   });
 
-  return { engagement, favorites, savedSearches, inquiries, showings, transactions: { fub: fubDeals, app: appDeals }, properties };
+  return { engagement, favorites, inquiries, showings, transactions: { fub: fubDeals, app: appDeals }, properties };
 }
 
 export interface ContactProperty extends ShowingListing {

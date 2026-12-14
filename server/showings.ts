@@ -23,6 +23,7 @@
 import { storage, sqlite } from "./storage";
 import { calendarRequest, googleCalendarReady } from "./google-calendar";
 import { sendEmail, buildShowingEmailHtml } from "./email";
+import { preferencesUrl } from "./email-prefs";
 import { formatInZone } from "./booking";
 import { publicOrigin } from "./origin";
 import { AGENT } from "./brand";
@@ -342,6 +343,7 @@ async function emailInvite(
     html: buildShowingEmailHtml({
       kind,
       clientName: client.name,
+      preferencesUrl: preferencesUrl(client.email!),
       whenLabel: formatInZone(tour.scheduledFor, SHOWING_TIME_ZONE),
       durationMinutes: tour.durationMinutes || 60,
       address: listing.address,

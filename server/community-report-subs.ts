@@ -21,6 +21,7 @@ import crypto from "node:crypto";
 import { sqlite, storage } from "./storage";
 import { publicOrigin } from "./origin";
 import { sendEmail, buildCommunityReportEmailHtml } from "./email";
+import { footerLinks, isUnsubscribed, listUnsubscribeHeaders } from "./email-prefs";
 import { defaultReportPeriod } from "./market-report-render";
 import {
   classOptions,
@@ -260,7 +261,8 @@ export function isDue(sub: { active: boolean | number; lastSentPeriod: string | 
 }
 
 export interface SendResult {
-  status: "sent" | "waiting" | "error";
+  /** skipped: they've unsubscribed from community reports (server/email-prefs.ts). */
+  status: "sent" | "waiting" | "skipped" | "error";
   error?: string;
   period?: string;
 }
@@ -309,7 +311,7 @@ async function assemble(row: Row, opts: { render: boolean; now?: Date }): Promis
         previewUrl: `${origin}${report.png1Url}`,
         pageUrl: `${origin}/neighbourhoods/${n.slug}`,
         origin,
-        monthly: { unsubscribeUrl: unsubscribeUrl(row.token) },
+        monthly: { unsubscribeUrl: unsubscribeUrl(row.token), prefs: footerLinks(row.email, "market_reports") },
       }),
       contactFubId: row.crmContactId,
     },
@@ -323,6 +325,10 @@ export async function sendSub(
 ): Promise<SendResult> {
   const row = getRow(id);
   if (!row) return { status: "error", error: "Subscription not found" };
+  // Unsubscribing from all community reports beats any one subscription.
+  if (isUnsubscribed(row.email, "market_reports")) {
+    return { status: "skipped", error: "They've unsubscribed from community market reports" };
+  }
   const fail = (error: string): SendResult => {
     sqlite.prepare(`UPDATE community_report_subs SET last_error = ? WHERE id = ?`).run(error.slice(0, 500), id);
     return { status: "error", error };
@@ -338,6 +344,7 @@ export async function sendSub(
     // One email per contact per month adds up; Spencer isn't CC'd on each.
     cc: "",
     track: { kind: "community-report-monthly", contactFubId: a.email.contactFubId },
+    headers: listUnsubscribeHeaders(a.email.to, "market_reports"),
   });
   if (!result.ok) return fail(result.error ?? "Send failed");
   sqlite
@@ -620,7 +627,7 @@ export function sendListSubNow(id: number, opts: { send?: typeof sendEmail; gapM
           WHERE neighbourhood_slug = ? AND cls = ? AND active = 1 AND coalesce(last_sent_period, '') != ? ORDER BY id`,
       )
       .all(r.neighbourhoodSlug, r.cls, period) as Array<{ id: number; email: string }>
-  ).filter((t) => emails.has(t.email));
+  ).filter((t) => emails.has(t.email) && !isUnsubscribed(t.email, "market_reports"));
   listSending.add(id);
   const done = (async () => {
     let sent = 0;
@@ -631,7 +638,7 @@ export function sendListSubNow(id: number, opts: { send?: typeof sendEmail; gapM
         // Only the first may render; the rest find it stored.
         const res = await sendSub(t.id, { render: i === 0, send: opts.send });
         if (res.status === "sent") sent++;
-        else errors++;
+        else if (res.status !== "skipped") errors++;
         await pause(opts.gapMs ?? SEND_GAP_MS);
       }
     } finally {

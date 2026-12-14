@@ -109,6 +109,8 @@ export interface RenderedIssue {
 /** Placeholders `personalize` fills. Chosen so nothing an editor types collides. */
 export const GREETING_TOKEN = "%%GREETING%%";
 export const UNSUB_TOKEN = "%%UNSUB_URL%%";
+/** Their email preferences page (server/email-prefs.ts), filled in per recipient like the unsubscribe link. */
+export const PREFS_TOKEN = "%%PREFS_URL%%";
 
 // ---- Styling -----------------------------------------------------------------------
 
@@ -303,7 +305,8 @@ function footer(origin: string): string {
     `</div>` +
     `<div style="font-family:${SANS};font-size:11px;line-height:1.7;color:${META};padding-top:14px;">` +
     `You're receiving this because you asked for Calgary market updates from ${esc(AGENT.name)}. ` +
-    `<a href="${UNSUB_TOKEN}" style="color:${INK_SOFT};text-decoration:underline;">Unsubscribe</a> at any time.` +
+    `<a href="${UNSUB_TOKEN}" style="color:${INK_SOFT};text-decoration:underline;">Unsubscribe from the market update</a> at any time, ` +
+    `or choose which emails you get in your <a href="${PREFS_TOKEN}" style="color:${INK_SOFT};text-decoration:underline;">email preferences</a>.` +
     `</div>` +
     `<div style="font-family:${SANS};font-size:10px;line-height:1.6;color:#B5B5B5;padding-top:12px;">` +
     `Market figures from Pillar 9 MLS® System data. Information is deemed reliable but not guaranteed, and is not intended to solicit properties already listed for sale.` +
@@ -390,14 +393,21 @@ function renderText(issue: IssueForRender, ctx: RenderContext): string {
     "",
     "—",
     `This email was sent by ${AGENT.name} · ${AGENT.brokerage}, ${AGENT.address}`,
-    `You're receiving this because you asked for Calgary market updates. Unsubscribe: ${UNSUB_TOKEN}`,
+    `You're receiving this because you asked for Calgary market updates. Unsubscribe from the market update: ${UNSUB_TOKEN}`,
+    `Email preferences: ${PREFS_TOKEN}`,
   );
   return out.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 /** Fill the two per-recipient placeholders. Works on the HTML and the text alike. */
-export function personalize(body: string, r: { firstName: string | null; unsubUrl: string }): string {
+export function personalize(body: string, r: { firstName: string | null; unsubUrl: string; prefsUrl?: string }): string {
   const name = (r.firstName ?? "").trim();
   const greeting = name ? `Dear ${name},` : "Hello,";
-  return body.split(GREETING_TOKEN).join(esc(greeting)).split(UNSUB_TOKEN).join(r.unsubUrl);
+  return body
+    .split(GREETING_TOKEN)
+    .join(esc(greeting))
+    .split(UNSUB_TOKEN)
+    .join(r.unsubUrl)
+    .split(PREFS_TOKEN)
+    .join(r.prefsUrl ?? r.unsubUrl);
 }

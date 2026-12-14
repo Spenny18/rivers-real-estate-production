@@ -1393,6 +1393,24 @@ try {
   console.error("[migration] failed to add google_event_id column:", err);
 }
 
+// Bookings: text reminder tracking (idempotent).
+try {
+  const cols = sqlite.prepare("PRAGMA table_info(bookings)").all() as Array<{ name: string }>;
+  if (cols.length > 0) {
+    const existing = new Set(cols.map((c) => c.name));
+    const add: Array<[string, string]> = [
+      ["notify_invitee", "INTEGER NOT NULL DEFAULT 1"],
+      ["reminder_sent_at", "TEXT"],
+      ["reminder_error", "TEXT"],
+    ];
+    for (const [name, type] of add) {
+      if (!existing.has(name)) sqlite.exec(`ALTER TABLE bookings ADD COLUMN ${name} ${type}`);
+    }
+  }
+} catch (err) {
+  console.error("[migration] failed to add booking reminder columns:", err);
+}
+
 // Saved-searches table additions for unified alerts (idempotent).
 try {
   const cols = sqlite.prepare("PRAGMA table_info(saved_searches)").all() as Array<{ name: string }>;
@@ -1407,6 +1425,8 @@ try {
       ["active", "INTEGER NOT NULL DEFAULT 1"],
       ["last_sent_at", "TEXT"],
       ["last_match_count", "INTEGER NOT NULL DEFAULT 0"],
+      // Property alerts set up from a CRM contact (server/contact-alerts.ts).
+      ["contact_fub_id", "TEXT"],
     ];
     for (const [name, type] of additions) {
       if (!existing.has(name)) {
@@ -1414,6 +1434,7 @@ try {
         console.log(`[migration] added ${name} to saved_searches`);
       }
     }
+    sqlite.exec("CREATE INDEX IF NOT EXISTS idx_saved_searches_contact ON saved_searches(contact_fub_id)");
   }
 } catch (err) {
   console.error("[migration] failed to add saved_searches columns:", err);
@@ -3897,6 +3918,7 @@ export class DatabaseStorage implements IStorage {
     const row: any = {
       userId: data.userId,
       leadId: data.leadId ?? null,
+      contactFubId: data.contactFubId ?? null,
       emailRecipient: data.emailRecipient ?? null,
       name: data.name,
       filters: typeof data.filters === "string" ? data.filters : JSON.stringify(data.filters ?? {}),

@@ -122,6 +122,34 @@ test("a due subscription is sent once per month, with an unsubscribe link and no
   assert.equal(subs.isDue(after, day3), false);
 });
 
+test("the email links to this report's unsubscribe, all community reports, and preferences; unsubscribing from all stops it", async () => {
+  const prefs = await import("../server/email-prefs");
+  const sub = subs.listSubsForEmail("sam@example.com")[0];
+  // Clear last month so it would send again.
+  sqlite.prepare("UPDATE community_report_subs SET last_sent_period = NULL WHERE id = ?").run(sub.id);
+
+  const preview = await subs.previewSub(sub.id);
+  assert.ok("html" in preview);
+  const html = "html" in preview ? preview.html : "";
+  assert.match(html, /community-report\/unsubscribe\?t=/);
+  assert.match(html, /email\/unsubscribe\?t=[0-9a-f]+&amp;c=market_reports|email\/unsubscribe\?t=[0-9a-f]+&c=market_reports/);
+  assert.match(html, /from all community reports/);
+  assert.match(html, /email\/preferences\?t=/);
+
+  prefs.setSubscribed("sam@example.com", "market_reports", false, "test");
+  const { sent, send } = fakeSend();
+  const r = await subs.sendSub(sub.id, { render: false, send });
+  assert.equal(r.status, "skipped");
+  assert.equal(sent.length, 0);
+  // Another kind of email is unaffected.
+  assert.equal(prefs.isUnsubscribed("sam@example.com", "property_alerts"), false);
+
+  prefs.setSubscribed("sam@example.com", "market_reports", true, "test");
+  const again = await subs.sendSub(sub.id, { render: false, send });
+  assert.equal(again.status, "sent");
+  assert.equal(sent.length, 1);
+});
+
 test("nothing is due on the 1st, before last month's report exists", () => {
   const sub = { active: true, lastSentPeriod: null };
   const first = new Date(`${new Date().toISOString().slice(0, 7)}-01T19:00:00Z`);

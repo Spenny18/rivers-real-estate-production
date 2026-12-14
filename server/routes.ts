@@ -683,6 +683,14 @@ export async function registerRoutes(
     console.error("[newsletter] failed to register routes:", e);
   }
 
+  // Per-kind unsubscribe and the email preferences page (server/email-prefs.ts).
+  try {
+    const { registerEmailPrefRoutes } = await import("./email-pref-routes");
+    registerEmailPrefRoutes(app, { requireAuth, rateLimit });
+  } catch (e) {
+    console.error("[email-prefs] failed to register routes:", e);
+  }
+
   // Deals + e-signature — /api/admin/deals/*, /api/admin/documents/* and the
   // public /api/sign/:token/* the signing emails point at. See
   // server/deal-routes.ts.
@@ -3523,16 +3531,20 @@ export async function registerRoutes(
   });
 
   // ---------- SAVED SEARCHES (auth) ----------
-  app.get("/api/saved-searches", requireAuth, (req, res) => {
+  app.get("/api/saved-searches", requireAuth, async (req, res) => {
     const userId = (req as any).authUserId as number;
     const leadIdStr = typeof req.query.leadId === "string" ? req.query.leadId : "";
     const leadId = leadIdStr ? parseInt(leadIdStr, 10) : null;
     let rows = leadId
       ? storage.listSavedSearchesByLead(leadId)
       : storage.listSavedSearches(userId);
+    // Alerts set up from a CRM contact carry who they're for (server/contact-alerts.ts).
+    const { contactLabels } = await import("./contact-alerts");
+    const contacts = contactLabels(rows.map((s: any) => s.contactFubId).filter(Boolean));
     const items = rows.map((s: any) => ({
       ...s,
       filters: (() => { try { return JSON.parse(s.filters); } catch { return {}; } })(),
+      contact: s.contactFubId ? contacts.get(s.contactFubId) ?? null : null,
     }));
     res.json(items);
   });

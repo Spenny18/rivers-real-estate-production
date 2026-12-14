@@ -15,6 +15,7 @@ import { storage, type NewsletterIssueRow, type NewsletterSubscriber } from "./s
 import { publicOrigin } from "./origin";
 import { AGENT } from "./brand";
 import { sendEmail } from "./email";
+import { preferencesUrl } from "./email-prefs";
 import { createTrackedEmail, instrumentHtml } from "./tracking";
 import { buildReport, isValidPeriod, periodLabel } from "./market-report";
 import { defaultReportPeriod } from "./market-report-render";
@@ -92,7 +93,7 @@ export function renderIssue(row: NewsletterIssueRow): RenderedIssue {
 /** What the admin sees: rendered for a sample reader. */
 export function previewIssue(row: NewsletterIssueRow, firstName = "Spencer"): { subject: string; html: string; text: string } {
   const r = renderIssue(row);
-  const sample = { firstName, unsubUrl: `${publicOrigin()}/newsletter/unsubscribe?t=preview` };
+  const sample = { firstName, unsubUrl: `${publicOrigin()}/newsletter/unsubscribe?t=preview`, prefsUrl: `${publicOrigin()}/email/preferences?t=preview` };
   return { subject: row.subject, html: personalize(r.html, sample), text: personalize(r.text, sample) };
 }
 
@@ -261,7 +262,7 @@ export async function sendIssue(
       const batch = recipients.slice(i, i + BATCH_SIZE);
       const emails: OutgoingEmail[] = batch.map((s) => {
         const unsub = unsubscribeUrl(s.token);
-        const p = { firstName: s.firstName, unsubUrl: unsub };
+        const p = { firstName: s.firstName, unsubUrl: unsub, prefsUrl: preferencesUrl(s.email) };
         return { to: s.email, subject: row.subject, html: trackNewsletterHtml(s.email, row.subject, personalize(rendered.html, p)), text: personalize(rendered.text, p), unsubscribeUrl: unsub };
       });
       let results: Array<{ id?: string; error?: string }>;
@@ -314,7 +315,11 @@ export async function sendTest(issueId: number, to: string): Promise<{ ok: boole
   if (!c.ok) return { ok: false, error: c.reason };
   const r = renderIssue(row);
   const sub = storage.getNewsletterSubscriberByEmail(to);
-  const p = { firstName: sub?.firstName ?? null, unsubUrl: sub ? unsubscribeUrl(sub.token) : `${publicOrigin()}/newsletter/unsubscribe?t=test` };
+  const p = {
+    firstName: sub?.firstName ?? null,
+    unsubUrl: sub ? unsubscribeUrl(sub.token) : `${publicOrigin()}/newsletter/unsubscribe?t=test`,
+    prefsUrl: preferencesUrl(to),
+  };
   const res = await sendEmail({
     to,
     subject: `[TEST] ${row.subject}`,

@@ -579,6 +579,10 @@ export const savedSearches = sqliteTable("saved_searches", {
   // /api/account/searches (vs. admin-side creation). Lets us scope CRUD to
   // the signed-in portal user without exposing the admin search list.
   accountUserId: integer("account_user_id"),
+  // Optional CRM contact owner (crm_contacts.fub_id). Set when Spencer sets up
+  // a property alert from a contact in the CRM or inbox; emails go to the
+  // contact's current address (server/contact-alerts.ts).
+  contactFubId: text("contact_fub_id"),
   // Optional override for the email recipient. If null and leadId is set, we
   // use lead.email. If null and leadId is null, we fall back to SPENCER_NOTIFY_EMAIL.
   emailRecipient: text("email_recipient"),
@@ -936,6 +940,11 @@ export const bookings = sqliteTable("bookings", {
   // Optional MLS/listing context when booked from a property page.
   listingId: text("listing_id"),
   source: text("source").notNull().default("booking_page"),
+  // Text reminder before the meeting (server/showing-reminders.ts). Off when
+  // the agent booked it with "notify" unticked.
+  notifyInvitee: integer("notify_invitee", { mode: "boolean" }).notNull().default(true),
+  reminderSentAt: text("reminder_sent_at"),
+  reminderError: text("reminder_error"),
   createdAt: text("created_at")
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
