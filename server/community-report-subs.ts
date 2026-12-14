@@ -337,6 +337,7 @@ export async function sendSub(
   if (a.status === "error") return fail(a.error);
   if (a.status === "waiting") return { status: "waiting", period: a.period };
   const result = await (opts.send ?? sendEmail)({
+    kind: "community_report",
     to: a.email.to,
     subject: a.email.subject,
     html: a.email.html,

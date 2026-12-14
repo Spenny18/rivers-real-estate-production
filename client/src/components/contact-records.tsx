@@ -93,6 +93,17 @@ export function ContactRecords({ contact }: { contact: CrmContactLite }) {
         <ContactCustomFields fubId={contact.fubId} />
       </div>
 
+      <div>
+        <Heading title="EMAILS SENT" />
+        <Link
+          href={`/admin/email-log?contact=${encodeURIComponent(contact.fubId)}`}
+          className="text-[13px] hover:underline underline-offset-2"
+          data-testid="crm-email-log-link"
+        >
+          See every email sent to {contact.name?.split(" ")[0] || "this contact"} →
+        </Link>
+      </div>
+
       <NewShowingDialog
         open={booking}
         onOpenChange={setBooking}

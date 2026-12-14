@@ -187,6 +187,7 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
     // Thread onto the conversation only when replying to its subject.
     const replying = !!last && subject.replace(/^re:\s*/i, "") === (last.subject ?? "").replace(/^re:\s*/i, "");
     const sent = await sendGmail(userId, {
+      log: { kind: "crm", contactFubId: fubId },
       to: contact.email,
       subject,
       text: body,

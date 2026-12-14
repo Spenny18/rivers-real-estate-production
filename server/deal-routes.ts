@@ -330,6 +330,7 @@ function envelopeView(env: DealEnvelope) {
 async function emailSigner(b: Bundle, s: DealSigner, opts: { reminder?: boolean } = {}): Promise<boolean> {
   const origin = publicOrigin();
   const r = await sendEmail({
+    kind: "esign",
     to: s.email,
     subject: `${opts.reminder ? "Reminder: " : ""}Please sign: ${b.document.title}`,
     html: buildSignRequestHtml({
@@ -368,6 +369,7 @@ async function notifyAgent(b: Bundle, kind: "signed" | "declined" | "completed",
         ? `${signer?.name ?? "A signer"} signed ${b.document.title}`
         : `${signer?.name ?? "A signer"} declined ${b.document.title}`;
   const r = await sendEmail({
+    kind: "notification",
     to: agentEmail(),
     subject,
     html: buildSignAgentNoticeHtml({
@@ -450,6 +452,7 @@ async function buildFinal(documentId: number): Promise<Bundle> {
     : undefined;
   for (const s of b.signers) {
     const r = await sendEmail({
+      kind: "esign",
       to: s.email,
       subject: `Signed copy: ${b.document.title}`,
       html: buildSignedCopyHtml({
@@ -1270,6 +1273,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     if (!theirs.length) return true;
     const origin = publicOrigin();
     const result = await sendEmail({
+      kind: "esign",
       to: r.email,
       subject: `${opts.reminder ? "Reminder: " : ""}Please sign: ${env.title}${theirs.length > 1 ? ` (${theirs.length} documents)` : ""}`,
       html: buildEnvelopeSignRequestHtml({
@@ -1321,6 +1325,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
       const total = theirs.reduce((n, b) => n + (b.document.signedBytes ?? 0), 0);
       const attach = total <= ATTACH_LIMIT_BYTES;
       const result = await sendEmail({
+        kind: "esign",
         to: r.email,
         subject: `Signed copies: ${env.title}`,
         html: buildEnvelopeSignedCopyHtml({
@@ -1344,6 +1349,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
       if (!result.ok) console.error(`[esign] envelope signed copies to ${r.email} failed:`, result.error);
     }
     const sendResult = await sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `Completed: ${env.title}`,
       html: buildSignAgentNoticeHtml({
@@ -1386,6 +1392,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     const signer = recipients.find((r) => normEmail(r.email) === normEmail(signerEmail));
     const deal = getDeal(env.dealId)!;
     const r = await sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `${signer?.name ?? "A signer"} signed ${env.title}`,
       html: buildSignAgentNoticeHtml({
@@ -1425,6 +1432,7 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
     const env = refreshEnvelopeStatus(envId);
     const deal = getDeal(env.dealId)!;
     const r = await sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `${who ?? email} declined ${env.title}`,
       html: buildSignAgentNoticeHtml({

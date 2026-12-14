@@ -443,6 +443,7 @@ export function registerHomeValueRoutes(app: Express) {
       }
 
       await sendEmail({
+        kind: "home_value",
         to: email,
         subject: report
           ? `Your home valuation: ${address}`
@@ -471,6 +472,7 @@ export function registerHomeValueRoutes(app: Express) {
         `<p style="margin:18px 0;"><a href="https://riversrealestate.ca/admin/leads" style="display:inline-block;padding:12px 24px;background:#0a0a0a;color:#fff;text-decoration:none;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;">REVIEW LEAD</a></p>` +
         `</div>`;
       await sendEmail({
+        kind: "notification",
         to: notifyTo,
         subject: `Home valuation: ${address}`,
         html,

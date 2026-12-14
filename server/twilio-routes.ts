@@ -274,6 +274,7 @@ export function registerTwilioRoutes(app: Express, deps: { requireAuth: Middlewa
         tag: caller ? `call:${caller}` : "voicemail",
       });
       await sendEmail({
+        kind: "notification",
         to: process.env.SPENCER_NOTIFY_EMAIL || AGENT.email,
         cc: "",
         subject: `Voicemail from ${label}`,
