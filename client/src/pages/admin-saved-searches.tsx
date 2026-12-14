@@ -558,7 +558,7 @@ export default function AdminSavedSearchesPage() {
                 onChange={(e) => setDraft({ ...draft, frequency: e.target.value as any })}
                 className="mt-1.5 w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
               >
-                <option value="instant">Instant — every match emails immediately</option>
+                <option value="instant">Instant — within the hour a listing hits the MLS (listing alerts only)</option>
                 <option value="daily">Daily digest</option>
                 <option value="weekly">Weekly digest</option>
                 <option value="monthly">Monthly digest</option>

@@ -276,6 +276,23 @@ export function registerAutomationRoutes(app: Express, deps: { requireAuth: Midd
     res.json({ runId });
   });
 
+  /**
+   * One contact's action plans: what they're in (and were in), and the plans
+   * that are switched on and can be started for them from their contact screen.
+   */
+  app.get("/api/admin/crm/contacts/:fubId/automations", requireAuth, (req, res) => {
+    const contactId = String(req.params.fubId);
+    if (!storage.getCrmContact(contactId)) return res.status(404).json({ message: "Contact not found" });
+    const runs = runsFor({ contactId, limit: 50 }) as Array<{ automationId: number; status: string }>;
+    const active = new Set(runs.filter((r) => r.status === "active" || r.status === "approval").map((r) => r.automationId));
+    res.json({
+      runs,
+      plans: listAutomations()
+        .filter((a) => a.mode !== "off")
+        .map((a) => ({ id: a.id, name: a.name, description: a.description, mode: a.mode, steps: a.steps.length, running: active.has(a.id) })),
+    });
+  });
+
   app.post("/api/admin/automations/:id/send-pending", requireAuth, async (req, res) => {
     const a = getAutomation(Number(req.params.id));
     if (!a) return res.status(404).json({ message: "Not found" });

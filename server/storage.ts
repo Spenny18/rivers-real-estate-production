@@ -84,7 +84,7 @@ import type {
 } from "@shared/schema";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import Database from "better-sqlite3";
-import { eq, desc, and, gte, lte, like, sql, or, asc, inArray, getTableColumns } from "drizzle-orm";
+import { eq, desc, and, gt, gte, lte, like, sql, or, asc, inArray, getTableColumns } from "drizzle-orm";
 import { assignMlsAliasSlugLookup, assignMlsSeoSlugs } from "@shared/mls-url";
 import { stripSiteName } from "@shared/blog-title";
 
@@ -1393,6 +1393,41 @@ try {
   console.error("[migration] failed to add google_event_id column:", err);
 }
 
+// One-time data fixes, each recorded by name so it runs once.
+sqlite.exec(`CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY, ran_at TEXT NOT NULL)`);
+function runOnce(name: string, fn: () => void) {
+  if (sqlite.prepare(`SELECT 1 FROM app_migrations WHERE name = ?`).get(name)) return;
+  sqlite.transaction(() => {
+    fn();
+    sqlite.prepare(`INSERT INTO app_migrations (name, ran_at) VALUES (?, ?)`).run(name, new Date().toISOString());
+  })();
+}
+
+// Until the sync stopped overwriting it, mls_listings.created_at was the time
+// of the latest sync for every row, so every listing looked brand new to the
+// alerts. Reset it to the MLS list date (else the status change time, else a
+// date old enough to never count as new). Listings first seen from now on
+// keep the time the sync first saw them.
+export function resetMlsCreatedAtFromListDate(): number {
+  return sqlite
+    .prepare(
+      `UPDATE mls_listings SET created_at = CASE
+         WHEN list_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' THEN substr(list_date, 1, 10) || 'T12:00:00.000Z'
+         WHEN status_changed_at IS NOT NULL AND status_changed_at <> '' THEN status_changed_at
+         ELSE '2000-01-01T00:00:00.000Z'
+       END`,
+    )
+    .run().changes;
+}
+try {
+  runOnce("mls_listings_created_at_from_list_date", () => {
+    const n = resetMlsCreatedAtFromListDate();
+    if (n) console.log(`[migration] reset created_at on ${n} MLS listings from their list date`);
+  });
+} catch (err) {
+  console.error("[migration] failed to reset MLS listing created_at:", err);
+}
+
 // Bookings: text reminder tracking (idempotent).
 try {
   const cols = sqlite.prepare("PRAGMA table_info(bookings)").all() as Array<{ name: string }>;
@@ -1989,6 +2024,10 @@ export class DatabaseStorage implements IStorage {
         ...data,
         syncedAt: now,
       };
+      // created_at is when the listing first appeared in the feed: instant
+      // alerts read it to find listings that are new since their last email.
+      // The sync stamps every normalized row with "now", so keep the original.
+      delete patch.createdAt;
       if (priceChanged) {
         patch.previousPrice = existing.listPrice;
         patch.priceChangedAt = now;
@@ -3639,13 +3678,35 @@ export class DatabaseStorage implements IStorage {
     return all.filter((s: any) => {
       if (!s.emailAlerts) return false;
       if (s.active === false) return false;
-      if (s.instant) return false;
-      const freq = s.frequency || "daily";
+      let freq = s.frequency || "daily";
+      if (s.instant || freq === "instant") {
+        // Instant listing alerts go out after each MLS sync (instantSavedSearches).
+        // A market snapshot set to instant would be stats every hour, so it
+        // goes out daily instead.
+        if ((s.alertType ?? "listings") !== "snapshot") return false;
+        freq = "daily";
+      }
       const lim = cutoffMs[freq];
       if (!lim) return false;
       if (!s.lastSentAt) return true;
       return now.getTime() - new Date(s.lastSentAt).getTime() >= lim;
     });
+  }
+  // Instant saved searches: active, email alerts on, frequency 'instant', listings.
+  // They aren't on a cadence; they run after each MLS sync finishes.
+  instantSavedSearches(): SavedSearch[] {
+    return db
+      .select()
+      .from(savedSearches)
+      .all()
+      .filter(
+        (s: any) =>
+          s.emailAlerts &&
+          s.active !== false &&
+          (s.instant || s.frequency === "instant") &&
+          // Snapshots are stats, not listings: they go out daily (dueSavedSearches).
+          (s.alertType ?? "listings") !== "snapshot",
+      );
   }
   listSavedSearchesByLead(leadId: number): SavedSearch[] {
     return db
@@ -3662,9 +3723,14 @@ export class DatabaseStorage implements IStorage {
   // ---- Market snapshot ---------------------------------------------------
   // Returns counts of: new listings, sold, terminated/expired/withdrawn, and
   // price reductions matching `filters` over the last `daysBack` days.
+  // With `since` (an ISO time), the window is instead everything after that
+  // moment, and a "new listing" is one that first appeared in the feed after
+  // it (created_at), not merely re-synced — instant alerts use this so each
+  // email carries only what is new or reduced since the last one.
   marketSnapshot(opts: {
     filters?: any;
     daysBack?: number;
+    since?: string;
   }): {
     newListings: number;
     sold: number;
@@ -3678,7 +3744,8 @@ export class DatabaseStorage implements IStorage {
     };
   } {
     const daysBack = opts.daysBack ?? 30;
-    const cutoff = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
+    const since = opts.since ? new Date(opts.since).toISOString() : null;
+    const cutoff = since ?? new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString();
 
     // Pull a candidate set using the same filter semantics as searchMlsListings
     // BUT without the status=Active default — we want to also include sold
@@ -3738,10 +3805,10 @@ export class DatabaseStorage implements IStorage {
 
     const candidateIds = new Set(candidates.map((c) => c.id));
 
-    // 1) new listings — synced after cutoff and currently Active
-    const newListings = candidates.filter(
-      (l) => l.status === "Active" && l.syncedAt > cutoff,
-    );
+    // 1) new listings — first seen in the feed after the cutoff, and still
+    //    Active. created_at, not synced_at: every sync re-stamps synced_at on
+    //    every active listing, which made every match look new.
+    const newListings = candidates.filter((l) => l.status === "Active" && l.createdAt > cutoff);
 
     // 2) sold — closed within the window per the sales history. The feed sync
     //    marks every listing that leaves as "Removed" with reason "Unknown",
@@ -3773,7 +3840,7 @@ export class DatabaseStorage implements IStorage {
     const priceReductionRows = db
       .select()
       .from(mlsPriceHistory)
-      .where(gte(mlsPriceHistory.changedAt, cutoff))
+      .where(since ? gt(mlsPriceHistory.changedAt, since) : gte(mlsPriceHistory.changedAt, cutoff))
       .all();
     const reductionByListing = new Map<string, MlsPriceHistory>();
     for (const h of priceReductionRows) {

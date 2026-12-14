@@ -72,8 +72,11 @@ export function registerShowingRoutes(app: Express, deps: { requireAuth: Middlew
   const { requireAuth } = deps;
   const userIdOf = (req: Request) => (req as any).authUserId as number;
 
-  app.get("/api/admin/showings", requireAuth, (_req, res) => {
-    res.json(storage.listTours().map(view));
+  app.get("/api/admin/showings", requireAuth, (req, res) => {
+    // ?contact=<fubId>: one CRM contact's showings (their contact screen).
+    const contact = typeof req.query.contact === "string" ? req.query.contact : null;
+    const tours = storage.listTours();
+    res.json((contact ? tours.filter((t) => t.contactFubId === contact) : tours).map(view));
   });
 
   app.get("/api/admin/showings/status", requireAuth, (req, res) => {

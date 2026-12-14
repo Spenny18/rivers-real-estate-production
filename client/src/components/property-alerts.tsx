@@ -631,7 +631,10 @@ export function ContactPropertyAlerts({
                   <button
                     key={v}
                     type="button"
-                    onClick={() => setDraft({ ...draft, alertType: v })}
+                    // A market snapshot can't be instant (it'd be stats every hour).
+                    onClick={() =>
+                      setDraft({ ...draft, alertType: v, frequency: v === "snapshot" && draft.frequency === "instant" ? "daily" : draft.frequency })
+                    }
                     className={`px-3 py-2 rounded-sm border text-[11px] font-display tracking-[0.16em] transition-colors ${
                       draft.alertType === v ? "bg-foreground text-background border-foreground" : "bg-background border-border hover:bg-secondary/40"
                     }`}
@@ -651,8 +654,7 @@ export function ContactPropertyAlerts({
                 className="mt-1.5 w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
                 data-testid="alert-frequency"
               >
-                {/* Instant only shows for an existing one that already has it; the cron sends on a cadence. */}
-                {editing?.frequency === "instant" && <option value="instant">Instant</option>}
+                {draft.alertType !== "snapshot" && <option value="instant">Instant — within the hour a listing hits the MLS</option>}
                 <option value="daily">Daily — only when something new matches</option>
                 <option value="weekly">Weekly digest</option>
                 <option value="monthly">Monthly digest</option>

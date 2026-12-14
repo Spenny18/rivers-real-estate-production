@@ -31,9 +31,9 @@ import {
   Copy,
   Check,
   ListChecks,
-  Pencil,
   FileStack,
   BookmarkPlus,
+  Workflow,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
@@ -46,11 +46,16 @@ import { formatEmailText } from "@/lib/email-text";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ListingSearch } from "@/components/listing-picker";
-import { MergeFieldPicker, CustomFieldsDialog, insertAtCursor } from "@/components/merge-field-picker";
+import { MergeFieldPicker, insertAtCursor } from "@/components/merge-field-picker";
 import type { MessageTemplate } from "@/pages/admin-templates";
 import { TemplatePicker } from "@/components/template-picker";
 import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
 import { ContactPropertyAlerts } from "@/components/property-alerts";
+import { ContactTagsEditor } from "@/components/tags";
+import { ContactAutomations } from "@/components/contact-automations";
+import { NewShowingDialog } from "@/components/showings";
+import { NewDealDialog } from "@/components/new-deal-dialog";
+import { ContactCustomFields } from "@/components/contact-custom-fields";
 
 // ---- Types (mirror server/inbox.ts) ------------------------------------------------
 
@@ -1044,13 +1049,36 @@ function SaveAsTemplate({ kind, subject, body }: { kind: "email" | "text"; subje
 
 // ---- The side panel ------------------------------------------------------------------------
 
-function Section({ title, icon: Icon, count, children }: { title: string; icon: typeof Mail; count?: number; children: React.ReactNode }) {
+function Section({
+  title,
+  icon: Icon,
+  count,
+  action,
+  children,
+}: {
+  title: string;
+  icon: typeof Mail;
+  count?: number;
+  /** A small button at the right of the heading, e.g. "+ Book". */
+  action?: { label: string; onClick: () => void; testId?: string };
+  children: React.ReactNode;
+}) {
   return (
     <div className="py-3 border-b border-border">
       <div className="font-display text-[10px] tracking-[0.18em] text-muted-foreground mb-2 flex items-center gap-1.5">
         <Icon className="h-3 w-3" strokeWidth={1.6} />
         {title}
         {count ? <span className="tabular-nums">({count})</span> : null}
+        {action && (
+          <button
+            type="button"
+            onClick={action.onClick}
+            className="ml-auto flex items-center gap-0.5 font-sans text-[11px] tracking-normal text-foreground underline underline-offset-2 hover:opacity-70"
+            data-testid={action.testId}
+          >
+            <Plus className="h-3 w-3" /> {action.label}
+          </button>
+        )}
       </div>
       {children}
     </div>
@@ -1066,25 +1094,22 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
   // Older responses (before properties existed) still show their saved homes.
   const properties = p.properties ?? p.favorites.map((f) => ({ ...f, reasons: ["Saved"], lastAt: f.savedAt }));
   const e = p.engagement?.summary;
-  const tags = (() => {
-    try {
-      return (JSON.parse(data.contact.tags ?? "[]") as string[]).slice(0, 8);
-    } catch {
-      return [];
-    }
-  })();
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [booking, setBooking] = useState(false);
+  const [newDeal, setNewDeal] = useState(false);
+  const c = data.contact;
+  const refreshPanel = () => qc.invalidateQueries({ queryKey: [`/api/admin/inbox/contact/${c.fubId}`] });
   return (
     <aside className="hidden xl:block border-l border-border min-h-0 overflow-y-auto px-4" data-testid="inbox-panel">
-      <div className="py-3 border-b border-border space-y-1.5">
-        <div className="flex flex-wrap gap-1.5">
-          {data.contact.stage && <Badge variant="outline">{data.contact.stage}</Badge>}
-          {data.contact.source && <Badge variant="outline">{data.contact.source}</Badge>}
-          {tags.map((t) => (
-            <Badge key={t} variant="secondary" className="font-normal">
-              {t}
-            </Badge>
-          ))}
-        </div>
+      <div className="py-3 border-b border-border space-y-2">
+        {(c.stage || c.source) && (
+          <div className="flex flex-wrap gap-1.5">
+            {c.stage && <Badge variant="outline">{c.stage}</Badge>}
+            {c.source && <Badge variant="outline">{c.source}</Badge>}
+          </div>
+        )}
+        <ContactTagsEditor contactId={c.fubId} />
       </div>
 
       <Section title="ACTIVITY" icon={Eye}>
@@ -1157,7 +1182,7 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
 
       <ContactPropertyAlerts fubId={data.contact.fubId} contactName={data.contact.name} variant="panel" />
 
-      <Section title="SHOWINGS" icon={Calendar} count={p.showings.length}>
+      <Section title="SHOWINGS" icon={Calendar} count={p.showings.length} action={{ label: "Book", onClick: () => setBooking(true), testId: "panel-book-showing" }}>
         {p.showings.length === 0 ? (
           <Empty>No showings.</Empty>
         ) : (
@@ -1172,7 +1197,12 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
         )}
       </Section>
 
-      <Section title="TRANSACTIONS" icon={Briefcase} count={p.transactions.fub.length + p.transactions.app.length}>
+      <Section
+        title="TRANSACTIONS"
+        icon={Briefcase}
+        count={p.transactions.fub.length + p.transactions.app.length}
+        action={{ label: "New deal", onClick: () => setNewDeal(true), testId: "panel-new-deal" }}
+      >
         {p.transactions.fub.length + p.transactions.app.length === 0 ? (
           <Empty>No transactions.</Empty>
         ) : (
@@ -1194,6 +1224,10 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
         )}
       </Section>
 
+      <Section title="ACTION PLANS" icon={Workflow}>
+        <ContactAutomations fubId={c.fubId} contactName={c.name} />
+      </Section>
+
       <Section title="WEBSITE INQUIRIES" icon={FileText} count={p.inquiries.length}>
         {p.inquiries.length === 0 ? (
           <Empty>None.</Empty>
@@ -1208,83 +1242,30 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
           ))
         )}
       </Section>
+
+      <NewShowingDialog
+        open={booking}
+        onOpenChange={setBooking}
+        forContact={{ fubId: c.fubId, name: c.name, email: c.email, phone: c.phone, stage: c.stage }}
+        onCreated={refreshPanel}
+      />
+      <NewDealDialog
+        open={newDeal}
+        onOpenChange={setNewDeal}
+        contact={{ fubId: c.fubId, name: c.name }}
+        onCreated={(d) => {
+          refreshPanel();
+          toast({ title: "Deal created", description: `${d.title}. Open it under Transactions to add documents.` });
+        }}
+      />
     </aside>
   );
 }
 
-interface ContactField {
-  key: string;
-  label: string;
-  type: string;
-  source: "fub" | "app";
-  value: string | null;
-  fubValue: string | null;
-  appValue: string | null;
-}
-
-/**
- * The contact's custom fields (Birthday, Spouse name, ones added in the app),
- * the values behind {custom_…} merge fields. Filled-in ones show; Edit shows
- * them all. A value typed here wins over Follow Up Boss's.
- */
 function ContactDetails({ fubId }: { fubId: string }) {
-  const qc = useQueryClient();
-  const key = [`/api/admin/contacts/${fubId}/fields`];
-  const { data = [] } = useQuery<ContactField[]>({ queryKey: key });
-  const [editing, setEditing] = useState(false);
-  const [managing, setManaging] = useState(false);
-  const save = useMutation({
-    mutationFn: async ({ field, value }: { field: string; value: string }) =>
-      (await apiRequest("PUT", `/api/admin/contacts/${fubId}/fields/${encodeURIComponent(field)}`, { value })).json(),
-    onSuccess: (rows: ContactField[]) => qc.setQueryData(key, rows),
-  });
-  const filled = data.filter((f) => f.value);
-  const shown = editing ? data : filled;
   return (
-    <Section title="DETAILS" icon={ListChecks} count={filled.length}>
-      {shown.length === 0 && !editing ? (
-        <Empty>No details yet.</Empty>
-      ) : (
-        <div className="space-y-1.5">
-          {shown.map((f) => (
-            <div key={f.key} className="text-[12px]">
-              <div className="text-muted-foreground flex items-center justify-between gap-2">
-                <span className="truncate">{f.label}</span>
-                {f.appValue && f.fubValue && <span className="text-[10px] shrink-0">edited here</span>}
-              </div>
-              {editing ? (
-                <input
-                  type={f.type === "date" ? "date" : f.type === "number" ? "number" : "text"}
-                  defaultValue={f.value ?? ""}
-                  onBlur={(e) => {
-                    if (e.target.value !== (f.value ?? "")) save.mutate({ field: f.key, value: e.target.value });
-                  }}
-                  className="w-full h-7 rounded-sm border border-border bg-transparent px-2 text-[12px]"
-                  data-testid={`contact-field-${f.key}`}
-                />
-              ) : (
-                <div className="break-words">{f.type === "date" && f.value ? new Date(`${f.value.slice(0, 10)}T12:00:00`).toLocaleDateString("en-CA", { month: "long", day: "numeric", year: "numeric" }) : f.value}</div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="mt-2 flex gap-3 text-[11.5px]">
-        <button type="button" onClick={() => setEditing(!editing)} className="flex items-center gap-1 underline underline-offset-2">
-          <Pencil className="h-3 w-3" /> {editing ? "Done" : "Edit"}
-        </button>
-        <button type="button" onClick={() => setManaging(true)} className="underline underline-offset-2 text-muted-foreground">
-          Custom fields
-        </button>
-      </div>
-      {managing && (
-        <CustomFieldsDialog
-          onClose={() => {
-            setManaging(false);
-            qc.invalidateQueries({ queryKey: key });
-          }}
-        />
-      )}
+    <Section title="DETAILS & CUSTOM FIELDS" icon={ListChecks}>
+      <ContactCustomFields fubId={fubId} />
     </Section>
   );
 }
