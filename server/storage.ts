@@ -2077,9 +2077,11 @@ export class DatabaseStorage implements IStorage {
    * The home's current listing, when the one given is off the market and the
    * same address has been listed again: an expired listing relisted under a
    * new MLS number. Same street address and city, still Active.
+   * A listing whose feed row had no address is stored with a placeholder
+   * ("Calgary, AB"); with no street number there is no home to match.
    */
   getMlsRelisting(listing: Pick<MlsListing, "id" | "status" | "fullAddress" | "city">): MlsListing | undefined {
-    if ((listing.status ?? "").toLowerCase() === "active" || !listing.fullAddress?.trim()) return undefined;
+    if ((listing.status ?? "").toLowerCase() === "active" || !/\d/.test(listing.fullAddress ?? "")) return undefined;
     const row = sqlite
       .prepare(
         `SELECT id FROM mls_listings

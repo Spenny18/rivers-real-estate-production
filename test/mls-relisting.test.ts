@@ -43,6 +43,12 @@ test("no relisting for the active listing itself, or a home not on the market", 
   assert.equal(storage.getMlsRelisting(elsewhere), undefined);
 });
 
+test("a listing with only a placeholder address never matches another", () => {
+  const blankOld = listing("A9000002", "Removed", 500_000, "2026-02-01T00:00:00.000Z", "Calgary, AB");
+  listing("A9000003", "Active", 600_000, "2026-09-01T00:00:00.000Z", "Calgary, AB");
+  assert.equal(storage.getMlsRelisting(blankOld), undefined);
+});
+
 test("the clean address URL belongs to the current listing", () => {
   storage.invalidateMlsSlugCaches();
   const slug = storage.getMlsSeoSlug(current);
