@@ -8,6 +8,7 @@
 //   SPENCER_NOTIFY_EMAIL  — optional CC for every outbound (default = from address)
 
 import { createTrackedEmail, instrumentHtml } from "./tracking";
+import { logEmail } from "./email-log";
 
 export interface SendEmailInput {
   to: string;
@@ -25,6 +26,12 @@ export interface SendEmailInput {
   track?: { kind: string; contactFubId?: string | null };
   /** Extra headers, e.g. List-Unsubscribe (server/email-prefs.ts listUnsubscribeHeaders). Not sent on the CC copy. */
   headers?: Record<string, string>;
+  /** What it is, for the Email log (server/email-log.ts EMAIL_KINDS). Defaults to track.kind, else "other". */
+  kind?: string;
+  /** The CRM contact it's to, for the Email log. Defaults to track.contactFubId. */
+  contactFubId?: string | null;
+  /** Internal: this is Spencer's own copy of a client email. */
+  _copy?: boolean;
 }
 
 export interface SendEmailResult {
@@ -34,12 +41,33 @@ export interface SendEmailResult {
 }
 
 export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
+  const kind = input.kind ?? input.track?.kind ?? "other";
+  const contactFubId = input.contactFubId ?? input.track?.contactFubId ?? null;
+  // Every message is recorded in the Email log, sent or not.
+  const record = (status: "sent" | "failed" | "not_sent", r: { error?: string; id?: string; cc?: string | null }) =>
+    logEmail({
+      channel: "resend",
+      kind,
+      to: input.to,
+      cc: r.cc,
+      subject: input.subject,
+      status,
+      error: r.error,
+      providerId: r.id,
+      contactFubId,
+      isCopy: input._copy,
+      attachments: input.attachments?.map((a) => a.filename),
+      html: input.html,
+      text: input.text,
+    });
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
+    record("not_sent", { error: "Email sending isn't set up (RESEND_API_KEY)" });
     return { ok: false, error: "RESEND_API_KEY not set" };
   }
   const from = process.env.RESEND_FROM_EMAIL;
   if (!from) {
+    record("not_sent", { error: "Email sending isn't set up (RESEND_FROM_EMAIL)" });
     return { ok: false, error: "RESEND_FROM_EMAIL not set" };
   }
   const cc = input.cc ?? process.env.SPENCER_NOTIFY_EMAIL;
@@ -57,18 +85,18 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
       console.error("[email] tracking setup failed:", e?.message ?? e);
     }
     const { track: _track, ...rest } = input;
-    const result = await sendEmail({ ...rest, html, cc: "" });
+    const result = await sendEmail({ ...rest, html, cc: "", kind, contactFubId });
     if (result.ok && cc && cc !== input.to) {
       // Spencer's copy: an unsubscribe header there would unsubscribe the client.
-      await sendEmail({ ...rest, to: cc, cc: "", headers: undefined });
+      await sendEmail({ ...rest, to: cc, cc: "", headers: undefined, kind, contactFubId, _copy: true });
     }
     return result;
   }
 
   // Same for an unsubscribe header: Spencer's CC copy goes out on its own, without it.
   if (input.headers && cc && cc !== input.to) {
-    const result = await sendEmail({ ...input, cc: "" });
-    if (result.ok) await sendEmail({ ...input, to: cc, cc: "", headers: undefined });
+    const result = await sendEmail({ ...input, cc: "", kind, contactFubId });
+    if (result.ok) await sendEmail({ ...input, to: cc, cc: "", headers: undefined, kind, contactFubId, _copy: true });
     return result;
   }
 
@@ -101,12 +129,17 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
     });
     if (!r.ok) {
       const errText = await r.text();
-      return { ok: false, error: `Resend ${r.status}: ${errText}` };
+      const error = `Resend ${r.status}: ${errText}`;
+      record("failed", { error, cc: body.cc?.[0] });
+      return { ok: false, error };
     }
     const data: any = await r.json();
+    record("sent", { id: data?.id, cc: body.cc?.[0] });
     return { ok: true, id: data?.id };
   } catch (e: any) {
-    return { ok: false, error: e?.message ?? "fetch failed" };
+    const error = e?.message ?? "fetch failed";
+    record("failed", { error, cc: body.cc?.[0] });
+    return { ok: false, error };
   }
 }
 

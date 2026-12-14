@@ -255,6 +255,7 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
     }
 
     const sent = await sendGmail(userId, {
+      log: { kind: "crm", contactFubId: fubId },
       to: contact.email,
       subject,
       text,

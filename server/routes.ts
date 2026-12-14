@@ -634,6 +634,10 @@ export async function registerRoutes(
     const { registerInboxRoutes } = await import("./inbox-routes");
     registerInboxRoutes(app, { requireAuth });
 
+    // Email log — every outbound email. See server/email-log.ts.
+    const { registerEmailLogRoutes } = await import("./email-log-routes");
+    registerEmailLogRoutes(app, { requireAuth });
+
     // Leads read from lead-source emails (REW.ca, Zillow, …) in Gmail.
     // See server/lead-intake.ts.
     const { registerLeadIntakeRoutes } = await import("./lead-intake-routes");
@@ -1895,6 +1899,7 @@ export async function registerRoutes(
       origin,
     });
     const visitorEmail = await sendEmail({
+      kind: "home_value",
       to: email,
       subject: `Your instant home valuation — ${address}`,
       html: visitorHtml,
@@ -3366,6 +3371,7 @@ export async function registerRoutes(
     const reportLabel = `${n.name} ${report.subtitle} market report (${teaser.periodLabel})`;
 
     const visitorEmail = await sendEmail({
+      kind: "market_report",
       to: email,
       subject: `Your ${n.name} ${report.subtitle} market report — ${teaser.periodLabel}`,
       html: buildCommunityReportEmailHtml({

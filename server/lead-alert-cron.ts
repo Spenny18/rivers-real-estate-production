@@ -146,6 +146,7 @@ export async function processAlert(
   }
 
   const result = await sendEmail({
+    kind: "lead_alert",
     to: recipient,
     subject,
     html,

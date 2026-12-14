@@ -321,6 +321,7 @@ export async function sendTest(issueId: number, to: string): Promise<{ ok: boole
     prefsUrl: preferencesUrl(to),
   };
   const res = await sendEmail({
+    kind: "newsletter_test",
     to,
     subject: `[TEST] ${row.subject}`,
     html: personalize(r.html, p),

@@ -203,7 +203,7 @@ export async function returnAlertTick(): Promise<void> {
       )
       .all(a.email, new Date(Date.parse(a.visitStartedAt) - 5 * 60_000).toISOString()) as VisitRow[];
     const msg = buildReturnAlert(a.email, lookupPerson(a.email), a, visit);
-    const r = await sendEmail({ to: recipient(), subject: msg.subject, html: msg.html, text: msg.text, cc: "", replyTo: a.email });
+    const r = await sendEmail({ kind: "notification", to: recipient(), subject: msg.subject, html: msg.html, text: msg.text, cc: "", replyTo: a.email });
     if (r.ok) {
       mark.run("sent", new Date().toISOString(), null, a.id);
       console.log(`[return-alerts] sent for ${a.email}`);

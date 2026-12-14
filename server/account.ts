@@ -235,7 +235,7 @@ async function emailMagicLink(email: string, link: string) {
     `— Spencer Rivers · Rivers Real Estate · (403) 966-9237`,
   ].join("\n");
   try {
-    const result = await sendEmail({ to: email, subject, html, text });
+    const result = await sendEmail({ kind: "portal", to: email, subject, html, text });
     if (!result.ok) {
       console.error("[account] magic link email failed:", result.error);
     }
@@ -666,7 +666,7 @@ export function registerAccountRoutes(app: Express) {
         `<p style="margin:18px 0;"><a href="https://riversrealestate.ca/admin/calendar" style="display:inline-block;padding:12px 24px;background:#0a0a0a;color:#fff;text-decoration:none;font-size:11px;letter-spacing:0.22em;text-transform:uppercase;">REVIEW IN ADMIN</a></p>` +
         `</div>`;
       const text = `New tour request\n\nProperty: ${address}\nPreferred: ${when}\nFrom: ${userName} <${userEmail}>${notes ? `\n\nNotes: ${notes}` : ""}\n\nReview: https://riversrealestate.ca/admin/calendar`;
-      await sendEmail({ to: notifyTo, subject, html, text, replyTo: userEmail });
+      await sendEmail({ kind: "notification", to: notifyTo, subject, html, text, replyTo: userEmail });
     } catch (e) {
       console.error("[account] tour-request notify failed:", e);
     }

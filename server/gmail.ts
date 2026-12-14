@@ -79,6 +79,8 @@ export interface OutgoingEmail {
   signature?: boolean;
   /** Files sent with it (server/email-attachments.ts). The message becomes multipart/mixed. */
   attachments?: Array<{ filename: string; contentType: string; data: Buffer }>;
+  /** For the Email log (server/email-log.ts): what it is and who it's to. */
+  log?: { kind: string; contactFubId?: string | null };
 }
 
 /**
@@ -213,12 +215,32 @@ export function sendRequest(raw: string, threadId: string | undefined): { url: s
 
 /** Send one message as the connected Google account. */
 export async function sendGmail(userId: number, email: OutgoingEmail): Promise<SendResult> {
+  const result = await sendGmailInner(userId, email);
+  // Every message is recorded in the Email log, sent or not.
+  const { logEmail } = await import("./email-log");
+  logEmail({
+    channel: "gmail",
+    kind: email.log?.kind ?? "crm",
+    to: email.to,
+    subject: email.subject,
+    status: result.ok ? "sent" : (result as any).notSent ? "not_sent" : "failed",
+    error: result.ok ? null : result.error,
+    providerId: result.ok ? result.messageId : null,
+    contactFubId: email.log?.contactFubId ?? null,
+    attachments: email.attachments?.map((a) => a.filename),
+    html: email.html ?? null,
+    text: email.text,
+  });
+  return result;
+}
+
+async function sendGmailInner(userId: number, email: OutgoingEmail): Promise<SendResult & { notSent?: boolean }> {
   const gate = canSendEmail(userId);
-  if (!gate.ok) return { ok: false, error: gate.reason };
+  if (!gate.ok) return { ok: false, error: gate.reason, notSent: true };
 
   const token = await getValidAccessToken(userId);
   if (!token) {
-    return { ok: false, error: "Google connection expired. Reconnect it on the Scheduling page." };
+    return { ok: false, error: "Google connection expired. Reconnect it on the Scheduling page.", notSent: true };
   }
   const integ = storage.getUserIntegration(userId, "google");
   const from = integ?.accountEmail ?? "me";

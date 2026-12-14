@@ -361,6 +361,7 @@ export function registerBookingRoutes(
     // Emails: confirmation to the invitee, heads-up to the agent.
     const d = emailData(synced, et, inviteeTz);
     sendEmail({
+      kind: "booking",
       to: synced.email,
       subject: `Confirmed: ${et.name} — ${formatInZone(synced.startsAt, inviteeTz)}`,
       html: buildBookingConfirmationHtml(d),
@@ -368,6 +369,7 @@ export function registerBookingRoutes(
       attachments: calendarAttachment(synced, et, "invite"),
     }).catch((e) => console.warn("[booking] confirmation email failed:", e?.message));
     sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `New booking — ${synced.name}, ${formatInZone(synced.startsAt, et.timezone)}`,
       html: buildBookingAgentNotificationHtml(emailData(synced, et, et.timezone)),
@@ -427,6 +429,7 @@ export function registerBookingRoutes(
 
     const bookAgainUrl = `${origin()}/book/${et.slug}`;
     sendEmail({
+      kind: "booking",
       to: updated.email,
       subject: `Cancelled: ${et.name} — ${formatInZone(updated.startsAt, updated.timezone)}`,
       html: buildBookingCancellationHtml({
@@ -438,6 +441,7 @@ export function registerBookingRoutes(
       attachments: cancelIcs,
     }).catch(() => {});
     sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `Cancelled — ${updated.name}, ${formatInZone(updated.startsAt, et.timezone)}`,
       html: buildBookingCancellationHtml({
@@ -512,6 +516,7 @@ export function registerBookingRoutes(
     updated = await mirrorToGoogle(updated, et);
 
     sendEmail({
+      kind: "booking",
       to: updated.email,
       subject: `Moved: ${et.name} — ${formatInZone(updated.startsAt, updated.timezone)}`,
       html: buildBookingRescheduleHtml({
@@ -522,6 +527,7 @@ export function registerBookingRoutes(
       attachments: calendarAttachment(updated, et, "update"),
     }).catch(() => {});
     sendEmail({
+      kind: "notification",
       to: agentEmail(),
       subject: `Rescheduled — ${updated.name}, ${formatInZone(updated.startsAt, et.timezone)}`,
       html: buildBookingRescheduleHtml({
@@ -619,6 +625,7 @@ export function registerBookingRoutes(
       });
       if (et && updated) {
         sendEmail({
+          kind: "booking",
           to: updated.email,
           subject: `Cancelled: ${et.name} — ${formatInZone(updated.startsAt, updated.timezone)}`,
           html: buildBookingCancellationHtml({
@@ -894,6 +901,7 @@ export function registerBookingRoutes(
     const synced = await mirrorToGoogle(booking, et);
     if (req.body?.notify !== false) {
       sendEmail({
+        kind: "booking",
         to: synced.email,
         subject: `Confirmed: ${et.name} — ${formatInZone(synced.startsAt, synced.timezone)}`,
         html: buildBookingConfirmationHtml(emailData(synced, et, synced.timezone)),

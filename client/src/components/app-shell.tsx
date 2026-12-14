@@ -37,6 +37,7 @@ import {
   Workflow,
   FileText as TemplatesIcon,
   MessagesSquare,
+  MailCheck,
   Menu,
   X,
 } from "lucide-react";
@@ -88,6 +89,7 @@ const primaryNav: NavGroup[] = [
       { label: "Automations", icon: Workflow, href: "/admin/automations" },
       { label: "Templates", icon: TemplatesIcon, href: "/admin/templates" },
       { label: "Bulk text", icon: MessagesSquare, href: "/admin/bulk-text" },
+      { label: "Email log", icon: MailCheck, href: "/admin/email-log" },
     ],
   },
   {

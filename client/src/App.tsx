@@ -80,6 +80,7 @@ const AdminInboxPage = lazy(() => import("@/pages/admin-inbox"));
 const AdminAutomationsPage = lazy(() => import("@/pages/admin-automations"));
 const AdminTemplatesPage = lazy(() => import("@/pages/admin-templates"));
 const AdminBulkTextPage = lazy(() => import("@/pages/admin-bulk-text"));
+const AdminEmailLogPage = lazy(() => import("@/pages/admin-email-log"));
 const AdminMarketPage = lazy(() => import("@/pages/admin-market"));
 const AdminMarketReportsPage = lazy(() => import("@/pages/admin-market-reports"));
 const AdminNewsletterPage = lazy(() => import("@/pages/admin-newsletter"));
@@ -230,6 +231,10 @@ function AppRouter() {
       <Route
         path="/admin/bulk-text"
         component={() => <ProtectedRoute component={AdminBulkTextPage} />}
+      />
+      <Route
+        path="/admin/email-log"
+        component={() => <ProtectedRoute component={AdminEmailLogPage} />}
       />
       <Route
         path="/admin/automations/:id"
