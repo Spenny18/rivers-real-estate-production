@@ -14,7 +14,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, storage } from "./storage";
 import {
   type Bundle,
@@ -498,7 +498,10 @@ export function registerDealRoutes(app: Express, deps: { requireAuth: Middleware
 
   app.get("/api/admin/deals", requireAuth, (req, res) => {
     const status = typeof req.query.status === "string" ? req.query.status : undefined;
-    const rows = (status ? db.select().from(deals).where(eq(deals.status, status)) : db.select().from(deals))
+    // ?contact=<fubId>: one CRM contact's deals (their contact screen).
+    const contact = typeof req.query.contact === "string" ? req.query.contact : undefined;
+    const where = [status ? eq(deals.status, status) : undefined, contact ? eq(deals.crmContactFubId, contact) : undefined].filter(Boolean);
+    const rows = (where.length ? db.select().from(deals).where(and(...(where as any[]))) : db.select().from(deals))
       .orderBy(desc(deals.updatedAt))
       .all();
     res.json(rows.map(dealView));

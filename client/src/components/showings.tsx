@@ -158,10 +158,15 @@ export function NewShowingDialog({
   open,
   onOpenChange,
   day,
+  forContact,
+  onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   day?: Date;
+  /** Start with this CRM contact as the client (from their contact screen). */
+  forContact?: CrmContactLite | null;
+  onCreated?: (showing: ShowingView) => void;
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -170,7 +175,7 @@ export function NewShowingDialog({
   const [startsAt, setStartsAt] = useState(() => defaultStart(day));
   const [duration, setDuration] = useState(60);
   const [contactQuery, setContactQuery] = useState("");
-  const [contact, setContact] = useState<CrmContactLite | null>(null);
+  const [contact, setContact] = useState<CrmContactLite | null>(forContact ?? null);
   const [manual, setManual] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -181,13 +186,19 @@ export function NewShowingDialog({
   useEffect(() => {
     if (open) setStartsAt(defaultStart(day));
   }, [open, day]);
+  useEffect(() => {
+    if (open && forContact) {
+      setContact(forContact);
+      setManual(false);
+    }
+  }, [open, forContact?.fubId]);
 
   const reset = () => {
     setPropertyQuery("");
     setPicked(null);
     setDuration(60);
     setContactQuery("");
-    setContact(null);
+    setContact(forContact ?? null);
     setManual(false);
     setName("");
     setEmail("");
@@ -248,6 +259,7 @@ export function NewShowingDialog({
       toast({ title: m.failed ? m.title : "Showing booked", description: m.description, variant: m.failed ? "destructive" : undefined });
       reset();
       onOpenChange(false);
+      onCreated?.(showing);
     },
     onError: (e: any) => toast({ title: "Couldn't book the showing", description: e?.message ?? "Try again.", variant: "destructive" }),
   });
