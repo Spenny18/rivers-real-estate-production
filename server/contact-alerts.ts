@@ -185,8 +185,9 @@ export const contactAlertSchema = z.object({
   name: z.string().trim().min(1, "Give the alert a name").max(120),
   filters: z.record(z.unknown()).optional().default({}),
   alertType: z.enum(["listings", "snapshot"]).optional().default("listings"),
-  // Instant isn't offered: the cron only sends on a daily/weekly/monthly cadence.
-  frequency: z.enum(["daily", "weekly", "monthly"]).optional().default("daily"),
+  // Instant: after each MLS sync (hourly), only listings new or reduced since
+  // the last email. Snapshots can't be instant.
+  frequency: z.enum(["instant", "daily", "weekly", "monthly"]).optional().default("daily"),
   emailRecipient: z
     .string()
     .trim()
@@ -195,6 +196,9 @@ export const contactAlertSchema = z.object({
     .optional()
     .nullable()
     .or(z.literal("")),
+}).refine((v) => !(v.alertType === "snapshot" && v.frequency === "instant"), {
+  message: "A market snapshot can be daily, weekly or monthly, not instant",
+  path: ["frequency"],
 });
 
 export type CreateResult = { ok: true; alert: ContactAlert } | { ok: false; status: number; message: string };

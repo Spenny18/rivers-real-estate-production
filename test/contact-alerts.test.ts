@@ -69,8 +69,8 @@ test("a contact with no email needs an address typed for the alert", () => {
 test("bad input is refused", () => {
   assert.equal(alerts.createContactAlert("nobody", USER, { name: "X" }).ok, false);
   assert.equal(alerts.createContactAlert(sam, USER, { name: "  " }).ok, false);
-  // Instant isn't offered: nothing would send it.
-  assert.equal(alerts.createContactAlert(sam, USER, { name: "X", frequency: "instant" }).ok, false);
+  // Instant is for listing alerts; a snapshot every hourly sync would be spam.
+  assert.equal(alerts.createContactAlert(sam, USER, { name: "X", alertType: "snapshot", frequency: "instant" }).ok, false);
   assert.equal(alerts.createContactAlert(sam, USER, { name: "X", alertType: "spam" }).ok, false);
   assert.equal(alerts.createContactAlert(sam, USER, { name: "X", emailRecipient: "not-an-email" }).ok, false);
 });
@@ -152,4 +152,12 @@ test("a new alert starts from the communities, prices and beds they've been view
 test("no views, no suggestion", () => {
   assert.equal(alerts.suggestAlert("quiet@example.com"), null);
   assert.equal(alerts.suggestAlert(null), null);
+});
+
+test("a contact's listing alert can be instant", () => {
+  const r = alerts.createContactAlert(sam, USER, { name: "Instant one", frequency: "instant" });
+  assert.equal(r.ok, true);
+  const row = storage.getSavedSearchById((r as any).alert.id)!;
+  assert.equal(row.frequency, "instant");
+  assert.ok(storage.instantSavedSearches().some((s) => s.id === row.id));
 });
