@@ -67,6 +67,12 @@ try {
 } catch {
   // already added
 }
+// The Google search behind each question, for search demand (server/ai-vis-demand.ts).
+try {
+  sqlite.exec("ALTER TABLE ai_vis_prompts ADD COLUMN keyword TEXT");
+} catch {
+  // already added
+}
 
 // ---------------------------------------------------------------------------
 // Brand + engines
@@ -405,7 +411,10 @@ export function addPrompt(text: string): Prompt {
 
 export function updatePrompt(id: number, patch: { text?: string; active?: boolean }): void {
   if (typeof patch.text === "string" && patch.text.trim()) {
-    sqlite.prepare("UPDATE ai_vis_prompts SET text = ? WHERE id = ?").run(patch.text.trim().slice(0, 300), id);
+    // A reworded question gets a fresh keyword on the next demand lookup.
+    sqlite
+      .prepare("UPDATE ai_vis_prompts SET text = ?, keyword = CASE WHEN text = ? THEN keyword ELSE NULL END WHERE id = ?")
+      .run(patch.text.trim().slice(0, 300), patch.text.trim().slice(0, 300), id);
   }
   if (typeof patch.active === "boolean") {
     sqlite.prepare("UPDATE ai_vis_prompts SET active = ? WHERE id = ?").run(patch.active ? 1 : 0, id);
@@ -481,6 +490,13 @@ export function startRun(trigger: "manual" | "schedule"): number {
         .prepare("UPDATE ai_vis_runs SET status = ?, finished_at = ?, error = ? WHERE id = ?")
         .run(failed === total ? "failed" : "done", new Date().toISOString(), failed ? `${failed} of ${total} checks failed` : null, id);
       console.log(`[ai-visibility] run ${id} finished (${total - failed}/${total} ok)`);
+      // Scheduled checks keep search demand current. Volumes are cached for
+      // 30 days, so this only pays for new, edited or stale keywords.
+      if (trigger === "schedule") {
+        import("./ai-vis-demand")
+          .then((d) => d.refreshDemand())
+          .catch((err) => console.error("[ai-visibility] demand refresh failed:", err?.message ?? err));
+      }
     })
     .catch((err) => {
       sqlite

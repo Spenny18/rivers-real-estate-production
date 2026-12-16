@@ -4109,6 +4109,9 @@ export async function registerRoutes(
   app.get("/api/admin/ai-visibility", requireAuth, async (_req, res) => {
     const { report, latestSuggestions, listBlogQueue } = await import("./ai-visibility");
     const { latestCrawlerAudit, auditRunning } = await import("./ai-crawler-audit");
+    const { demandReport, gscQueryTotals } = await import("./ai-vis-demand");
+    const { lastReportContext } = await import("./seo-keywords");
+    const gscCtx = lastReportContext();
     // "Improve" needs the crawled SEO report; start it early so it's ready.
     // This page polls while a check runs, so never restart a crawl that is
     // running or has just failed (the SEO page's Rescan retries those).
@@ -4122,7 +4125,19 @@ export async function registerRoutes(
       blogQueue: listBlogQueue(),
       crawlerAudit: latestCrawlerAudit(),
       auditRunning: auditRunning(),
+      // Search Console comes from the SEO report's last build; null until then.
+      demand: demandReport(gscCtx ? gscQueryTotals(gscCtx.gscByPath) : null),
     });
+  });
+  // Pick keywords for new questions and look up Google search volume for any
+  // keyword not looked up in the last 30 days (one DataForSEO task, ~$0.09).
+  app.post("/api/admin/ai-visibility/demand/refresh", requireAuth, async (_req, res) => {
+    const { refreshDemand } = await import("./ai-vis-demand");
+    try {
+      res.json(await refreshDemand());
+    } catch (err: any) {
+      res.status(/Already/.test(String(err?.message)) ? 409 : 502).json({ message: err?.message ?? "Lookup failed" });
+    }
   });
   app.post("/api/admin/ai-visibility/prompts/:id/queue-blog", requireAuth, async (req, res) => {
     const { queueBlogForPrompt } = await import("./ai-visibility");
@@ -4203,6 +4218,10 @@ export async function registerRoutes(
     const { addPrompt } = await import("./ai-visibility");
     try {
       res.status(201).json(addPrompt(String(req.body?.text ?? "")));
+      // Pick its search keyword in the background (no volume lookup, which costs).
+      import("./ai-vis-demand")
+        .then((d) => d.fillMissingKeywords())
+        .catch((err) => console.error("[ai-vis-demand] keyword pick failed:", err?.message ?? err));
     } catch (err: any) {
       const dup = /UNIQUE/i.test(String(err?.message));
       res.status(400).json({ message: dup ? "That question is already on the list" : err?.message ?? "Couldn't add" });
@@ -4211,6 +4230,10 @@ export async function registerRoutes(
   app.patch("/api/admin/ai-visibility/prompts/:id", requireAuth, async (req, res) => {
     const { updatePrompt } = await import("./ai-visibility");
     updatePrompt(Number(req.params.id), { text: req.body?.text, active: req.body?.active });
+    if (typeof req.body?.keyword === "string") {
+      const { setKeyword } = await import("./ai-vis-demand");
+      return res.json({ ok: true, keyword: setKeyword(Number(req.params.id), req.body.keyword) });
+    }
     res.json({ ok: true });
   });
   app.delete("/api/admin/ai-visibility/prompts/:id", requireAuth, async (req, res) => {

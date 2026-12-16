@@ -3,7 +3,7 @@
 // instead. Data and scheduling live in server/ai-visibility.ts.
 import { Fragment, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, Play, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Check, X, Loader2, Sparkles, Lightbulb, FileText, ShieldCheck, RotateCcw } from "lucide-react";
+import { Bot, Play, Plus, Trash2, ChevronDown, ChevronRight, AlertTriangle, Check, X, Loader2, Sparkles, Lightbulb, FileText, ShieldCheck, RotateCcw, ArrowDown, Search, Pencil } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -101,7 +101,34 @@ interface Report {
     error: string | null;
     items: Suggestion[];
   } | null;
+  demand: Demand;
 }
+
+type DemandLevel = "high" | "medium" | "low" | "none";
+interface Demand {
+  volumeConfigured: boolean;
+  location: string;
+  gscAvailable: boolean;
+  refreshing: boolean;
+  /** Keywords a lookup would pay for. */
+  pending: number;
+  lookupCost: number;
+  items: {
+    promptId: number;
+    keyword: string;
+    keywordPicked: boolean;
+    google: {
+      volume: number | null;
+      cpc: number | null;
+      competition: string | null;
+      monthly: { year: number; month: number; volume: number | null }[];
+      fetchedAt: string;
+    } | null;
+    gsc: { impressions: number; clicks: number; level: DemandLevel; queries: { query: string; impressions: number; clicks: number }[] } | null;
+  }[];
+}
+type DemandSort = "order" | "google" | "gsc";
+const fmtNum = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
 
 interface CrawlerAudit {
   at: string;
@@ -167,6 +194,8 @@ export default function AdminAiVisibilityPage() {
   const { toast } = useToast();
   const [newPrompt, setNewPrompt] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  const [sortBy, setSortBy] = useState<DemandSort>("order");
+  const [editKw, setEditKw] = useState<{ id: number; value: string } | null>(null);
 
   const { data, isLoading } = useQuery<Report>({
     queryKey: ["/api/admin/ai-visibility"],
@@ -244,6 +273,29 @@ export default function AdminAiVisibilityPage() {
     onSuccess: refresh,
     onError: (e) => toast({ title: "Couldn't start", description: apiErrorMessage(e), variant: "destructive" }),
   });
+  const lookUpDemand = useMutation({
+    mutationFn: async () => (await (await apiRequest("POST", "/api/admin/ai-visibility/demand/refresh")).json()) as {
+      keywordsPicked: number;
+      looked: number;
+    },
+    onSuccess: (r) => {
+      toast({
+        title: r.looked ? `Search volume updated for ${r.looked} ${r.looked === 1 ? "keyword" : "keywords"}` : "Search demand is up to date",
+        description: r.looked ? undefined : "Volumes are kept for 30 days, so nothing needed a paid lookup.",
+      });
+      refresh();
+    },
+    onError: (e) => toast({ title: "Couldn't look up search volume", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+  const saveKw = useMutation({
+    mutationFn: ({ id, keyword }: { id: number; keyword: string }) =>
+      apiRequest("PATCH", `/api/admin/ai-visibility/prompts/${id}`, { keyword }),
+    onSuccess: () => {
+      setEditKw(null);
+      refresh();
+    },
+    onError: (e) => toast({ title: "Couldn't save keyword", description: apiErrorMessage(e), variant: "destructive" }),
+  });
   const remove = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/ai-visibility/prompts/${id}`),
     onSuccess: refresh,
@@ -265,6 +317,18 @@ export default function AdminAiVisibilityPage() {
     m[r.engine] = r;
     byPrompt.set(r.promptId, m);
   }
+  const demandOf = new Map((data.demand?.items ?? []).map((d) => [d.promptId, d]));
+  const sortedPrompts =
+    sortBy === "order"
+      ? data.prompts
+      : [...data.prompts].sort((a, b) => {
+          const v = (id: number) => {
+            const d = demandOf.get(id);
+            // Unknown sorts below a real zero.
+            return (sortBy === "google" ? d?.google?.volume : d?.gsc?.impressions) ?? -1;
+          };
+          return v(b.id) - v(a.id);
+        });
   const positions = data.results.filter((r) => r.position).map((r) => r.position as number);
   const activeCount = data.prompts.filter((p) => p.active).length;
   const failedCount = data.results.filter((r) => r.error).length;
@@ -437,11 +501,68 @@ export default function AdminAiVisibilityPage() {
           {/* Questions */}
           <Card>
             <CardContent className="p-5">
-              <div className="eyebrow text-muted-foreground mb-3">Questions checked</div>
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                <div>
+                  <div className="eyebrow text-muted-foreground">Questions checked</div>
+                  <p className="text-[11px] text-muted-foreground mt-1 max-w-[560px]">
+                    <span className="font-medium text-foreground">Searches</span> is Google's average monthly searches in{" "}
+                    {data.demand?.location.split(",")[0] ?? "Calgary"} for each question's keyword (AI tools publish no volume),
+                    with your Search Console impressions over the last 90 days underneath. Click a keyword to change it.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as DemandSort)}
+                    className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                    aria-label="Sort questions"
+                    data-testid="select-demand-sort"
+                  >
+                    <option value="order">Order added</option>
+                    <option value="google">Most Google searches</option>
+                    <option value="gsc">Most Search Console impressions</option>
+                  </select>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8"
+                    onClick={() => lookUpDemand.mutate()}
+                    disabled={lookUpDemand.isPending || data.demand?.refreshing}
+                    title={
+                      !data.demand?.volumeConfigured
+                        ? "Picks keywords only. Google search volume needs DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD on the server."
+                        : data.demand.pending
+                          ? `Looks up ${data.demand.pending} new or stale ${data.demand.pending === 1 ? "keyword" : "keywords"} in one request (about $${data.demand.lookupCost.toFixed(2)}). Others are cached for 30 days.`
+                          : "Every keyword was looked up in the last 30 days, so this costs nothing."
+                    }
+                    data-testid="btn-lookup-demand"
+                  >
+                    {lookUpDemand.isPending ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Search className="w-3.5 h-3.5 mr-1.5" />}
+                    {data.demand?.pending ? `Look up search volume (${data.demand.pending})` : "Search volume up to date"}
+                  </Button>
+                </div>
+              </div>
+              {data.demand && !data.demand.volumeConfigured && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-400 mb-2">
+                  Google search volume needs <code>DATAFORSEO_LOGIN</code> and <code>DATAFORSEO_PASSWORD</code> on the server; Search
+                  Console demand works without them.
+                </div>
+              )}
               <table className="w-full text-xs">
                 <thead className="text-muted-foreground text-[10px] tracking-[0.1em] uppercase">
                   <tr>
                     <th className="text-left py-1.5 font-medium">Question</th>
+                    <th className="text-right font-medium w-[112px] pr-3">
+                      <button
+                        type="button"
+                        className={`inline-flex items-center gap-0.5 uppercase tracking-[0.1em] hover:text-foreground ${sortBy !== "order" ? "text-foreground" : ""}`}
+                        onClick={() => setSortBy(sortBy === "google" ? "gsc" : sortBy === "gsc" ? "order" : "google")}
+                        title="Sort by Google searches, then Search Console impressions, then order added"
+                      >
+                        Searches
+                        {sortBy !== "order" && <ArrowDown className="w-3 h-3" />}
+                      </button>
+                    </th>
                     {engines.map((e) => (
                       <th key={e} className="text-center font-medium w-[96px]">
                         {ENGINE_SHORT[e]}
@@ -451,8 +572,9 @@ export default function AdminAiVisibilityPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.prompts.map((p) => {
+                  {sortedPrompts.map((p) => {
                     const res = byPrompt.get(p.id) ?? {};
+                    const dem = demandOf.get(p.id);
                     const isOpen = open === p.id;
                     return (
                       <Fragment key={p.id}>
@@ -471,6 +593,17 @@ export default function AdminAiVisibilityPage() {
                               )}
                               {p.text}
                             </button>
+                          </td>
+                          <td className="text-right align-top py-2 pr-3 whitespace-nowrap">
+                            <DemandCell
+                              demand={dem}
+                              gscAvailable={!!data.demand?.gscAvailable}
+                              volumeConfigured={!!data.demand?.volumeConfigured}
+                              editing={editKw?.id === p.id ? editKw.value : null}
+                              onEdit={(value) => setEditKw(value === null ? null : { id: p.id, value })}
+                              onSave={(keyword) => saveKw.mutate({ id: p.id, keyword })}
+                              saving={saveKw.isPending}
+                            />
                           </td>
                           {engines.map((e) => {
                             const r = res[e];
@@ -564,7 +697,7 @@ export default function AdminAiVisibilityPage() {
                         </tr>
                         {isOpen && (
                           <tr>
-                            <td colSpan={engines.length + 2} className="pb-4">
+                            <td colSpan={engines.length + 3} className="pb-4">
                               <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 mt-1">
                                 {engines.map((e) => {
                                   const r = res[e];
@@ -688,6 +821,91 @@ export default function AdminAiVisibilityPage() {
       </div>
       <FixDialog fixId={fixId} onClose={() => setFixId(null)} onRevised={setFixId} />
     </AppShell>
+  );
+}
+
+const DEMAND_TEXT: Record<DemandLevel, string> = {
+  high: "text-emerald-700 dark:text-emerald-400",
+  medium: "text-amber-700 dark:text-amber-400",
+  low: "text-muted-foreground",
+  none: "text-muted-foreground/70",
+};
+
+function DemandCell({
+  demand,
+  gscAvailable,
+  volumeConfigured,
+  editing,
+  onEdit,
+  onSave,
+  saving,
+}: {
+  demand: Demand["items"][number] | undefined;
+  gscAvailable: boolean;
+  volumeConfigured: boolean;
+  editing: string | null;
+  onEdit: (value: string | null) => void;
+  onSave: (keyword: string) => void;
+  saving: boolean;
+}) {
+  if (!demand) return <span className="text-muted-foreground">—</span>;
+  const g = demand.google;
+  const gsc = demand.gsc;
+  const months = g?.monthly?.length ?? 0;
+  const googleTitle = g
+    ? g.volume === null
+      ? `Google reports too few searches for "${demand.keyword}" to give a number (looked up ${fmtDate(g.fetchedAt)})`
+      : `About ${g.volume.toLocaleString()} Google searches a month for "${demand.keyword}"${months ? `, averaged over ${months} months` : ""}${g.cpc ? ` · advertisers pay ~$${g.cpc.toFixed(2)} a click` : ""} · looked up ${fmtDate(g.fetchedAt)}`
+    : volumeConfigured
+      ? "Not looked up yet — use Look up search volume"
+      : "Google search volume isn't connected";
+  const gscTitle = !gsc
+    ? "Search Console data loads with the SEO report"
+    : gsc.queries.length
+      ? `Your Search Console, last 90 days: ${gsc.impressions.toLocaleString()} impressions, ${gsc.clicks.toLocaleString()} clicks from\n${gsc.queries
+          .map((q) => `• ${q.query} (${q.impressions.toLocaleString()})`)
+          .join("\n")}`
+      : `No Search Console queries match "${demand.keyword}" in the last 90 days`;
+  return (
+    <div className="flex flex-col items-end gap-0.5">
+      <span className="font-serif text-sm tabular-nums" title={googleTitle}>
+        {g ? (g.volume === null ? <span className="text-muted-foreground text-xs">&lt;10/mo</span> : `${fmtNum(g.volume)}/mo`) : <span className="text-muted-foreground">—</span>}
+      </span>
+      <span className={`text-[10px] tabular-nums ${gsc ? DEMAND_TEXT[gsc.level] : "text-muted-foreground/70"}`} title={gscTitle}>
+        {gsc ? `SC ${fmtNum(gsc.impressions)} impr` : gscAvailable ? "SC —" : "SC loading"}
+      </span>
+      {editing !== null ? (
+        <form
+          className="flex items-center gap-0.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (editing.trim()) onSave(editing.trim());
+          }}
+        >
+          <input
+            autoFocus
+            value={editing}
+            onChange={(e) => onEdit(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && onEdit(null)}
+            className="h-6 w-[150px] rounded-sm border border-border bg-background px-1 text-[11px]"
+            aria-label="Search keyword"
+          />
+          <button type="submit" disabled={saving} className="text-emerald-700 dark:text-emerald-400" aria-label="Save keyword">
+            <Check className="w-3 h-3" />
+          </button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onEdit(demand.keyword)}
+          className="group inline-flex items-center gap-0.5 max-w-[150px] text-[10px] text-muted-foreground hover:text-foreground"
+          title={demand.keywordPicked ? "The Google search behind this question — click to change" : "Keyword not picked yet — this is a guess. Click to set it."}
+        >
+          <span className={`truncate ${demand.keywordPicked ? "" : "italic"}`}>“{demand.keyword}”</span>
+          <Pencil className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-100" />
+        </button>
+      )}
+    </div>
   );
 }
 
