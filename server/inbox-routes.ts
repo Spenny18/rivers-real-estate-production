@@ -3,7 +3,7 @@
 //   GET  /api/admin/inbox/conversations?filter=&q=   the list
 //   GET  /api/admin/inbox/unread                     badge count for the nav
 //   GET  /api/admin/inbox/contact/:fubId             thread + panel (marks it read)
-//   POST /api/admin/inbox/contact/:fubId/reply       { channel: "email" | "text", body, subject? }
+//   POST /api/admin/inbox/contact/:fubId/reply       { channel: "email" | "text", body, subject?, mode?: "reply" | "new" }
 //   GET  /api/admin/inbox/status                     what's connected
 //   POST /api/admin/inbox/sync                       read new Gmail now
 
@@ -17,6 +17,7 @@ import { getValidAccessToken } from "./google-calendar";
 import { sendSms, smsConfigured } from "./sms";
 import { createTrackedEmail } from "./tracking";
 import { MAX_TOTAL_BYTES, dropAttachment, holdAttachment, releaseAttachments, takeAttachments } from "./email-attachments";
+import { emailTarget, replySubjectOf } from "./email-threading";
 
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -109,7 +110,7 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
       contact: dto(contact),
       thread: threadFor(fubId),
       panel: contactPanel({ fubId, email: contact.email, name: contact.name }),
-      replySubject: last?.subject ? (/^re:/i.test(last.subject) ? last.subject : `Re: ${last.subject}`) : null,
+      replySubject: replySubjectOf(last),
     });
   });
 
@@ -166,11 +167,11 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
 
     if (!contact.email) return res.status(400).json({ message: "This contact has no email address." });
     const last = lastEmailOf(fubId);
-    const subject = renderMerge(
-      String(req.body?.subject ?? "").trim() ||
-        (last?.subject ? (/^re:/i.test(last.subject) ? last.subject : `Re: ${last.subject}`) : ""),
-      fubId,
-    );
+    // "new" starts a fresh conversation with its own subject; anything else
+    // replies in the contact's last email thread (server/email-threading.ts).
+    const mode = req.body?.mode === "new" ? "new" : "reply";
+    const target = emailTarget(last, String(req.body?.subject ?? ""), mode);
+    const subject = renderMerge(target.subject, fubId);
     if (!subject) return res.status(400).json({ message: "Give the email a subject." });
     const taken = takeAttachments(req.body?.attachmentIds);
     if ("error" in taken) return res.status(400).json({ message: taken.error });
@@ -184,16 +185,14 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
     } catch (e: any) {
       console.error("[inbox] tracking setup failed:", e?.message ?? e);
     }
-    // Thread onto the conversation only when replying to its subject.
-    const replying = !!last && subject.replace(/^re:\s*/i, "") === (last.subject ?? "").replace(/^re:\s*/i, "");
     const sent = await sendGmail(userId, {
       log: { kind: "crm", contactFubId: fubId },
       to: contact.email,
       subject,
       text: body,
       html,
-      threadId: replying ? last!.threadId ?? undefined : undefined,
-      inReplyTo: replying ? last!.messageIdHeader ?? undefined : undefined,
+      threadId: target.threadId,
+      inReplyTo: target.inReplyTo,
       signature: req.body?.signature !== false,
       attachments: taken.files,
     });

@@ -34,6 +34,8 @@ import {
   FileStack,
   BookmarkPlus,
   Workflow,
+  Reply,
+  PenSquare,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
@@ -761,6 +763,18 @@ function Composer({
   const emailReady = !!status?.canEmail.ok && !!contact.email;
   const [channel, setChannel] = useState<"email" | "text">(textReady && !emailReady ? "text" : "email");
   const [subject, setSubject] = useState(defaultSubject ?? "");
+  // "reply" answers in the contact's last email thread; "new" starts a fresh
+  // conversation with its own subject. With no earlier email, every email is new.
+  const [mode, setMode] = useState<"reply" | "new">("reply");
+  const canReply = !!defaultSubject;
+  const emailMode = canReply ? mode : "new";
+  const pickMode = (m: "reply" | "new") => {
+    if (m === mode) return;
+    setMode(m);
+    setSubject(m === "reply" ? defaultSubject ?? "" : "");
+    lastBox.current = m === "new" ? "subject" : "body";
+    setTimeout(() => (m === "new" ? subjectBox.current : area.current)?.focus(), 0);
+  };
   const [body, setBody] = useState("");
   const [picking, setPicking] = useState(false);
   // Emails carry the Gmail signature unless this is unticked (server/gmail-signature.ts).
@@ -864,6 +878,7 @@ function Composer({
           channel,
           body,
           subject: channel === "email" ? subject : undefined,
+          mode: channel === "email" ? emailMode : undefined,
           signature: channel === "email" ? signature : undefined,
           attachmentIds: channel === "email" ? attachments.ids : undefined,
         })
@@ -871,6 +886,11 @@ function Composer({
     onSuccess: () => {
       setBody("");
       attachments.clear();
+      // A new email becomes the conversation the next reply goes to.
+      if (channel === "email" && emailMode === "new") {
+        setMode("reply");
+        setSubject(/^re:/i.test(subject.trim()) ? subject.trim() : `Re: ${subject.trim()}`);
+      }
       onSent();
     },
     onError: (e: any) => onError(e?.message ?? "Try again."),
@@ -945,6 +965,27 @@ function Composer({
         </Popover>
       </div>
       {channel === "email" && (
+        <div className="flex items-center gap-2">
+          {canReply && (
+            <div className="flex shrink-0 rounded-sm border border-border p-0.5" role="group" aria-label="Reply or new email">
+              {(["reply", "new"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => pickMode(m)}
+                  disabled={!!why}
+                  aria-pressed={mode === m}
+                  className={`px-2 py-0.5 rounded-sm text-[11.5px] flex items-center gap-1.5 disabled:opacity-50 ${
+                    mode === m ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/60"
+                  }`}
+                  data-testid={`inbox-email-${m}`}
+                >
+                  {m === "reply" ? <Reply className="h-3 w-3" /> : <PenSquare className="h-3 w-3" />}
+                  {m === "reply" ? "Reply" : "New email"}
+                </button>
+              ))}
+            </div>
+          )}
         <Input
           ref={subjectBox}
           value={subject}
@@ -954,10 +995,12 @@ function Composer({
           }}
           onFocus={() => (lastBox.current = "subject")}
           onSelect={() => (subjectCaret.current = subjectBox.current?.selectionStart ?? null)}
-          placeholder="Subject"
+          placeholder={emailMode === "new" ? "Subject of your new email" : "Subject"}
           className="h-8 rounded-sm text-[13px]"
           disabled={!!why}
+          data-testid="inbox-subject"
         />
+        </div>
       )}
       <div className="flex gap-2 items-end">
         <textarea
@@ -971,7 +1014,7 @@ function Composer({
           onBlur={remember}
           onFocus={() => (lastBox.current = "body")}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !why && !attachBlocked) send.mutate();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !why && !attachBlocked && (channel !== "email" || subject.trim())) send.mutate();
           }}
           rows={channel === "text" ? 2 : 4}
           placeholder={channel === "text" ? "Text message…" : "Write your email…"}
@@ -996,7 +1039,11 @@ function Composer({
             Add my Gmail signature
           </label>
         )}
-        {channel === "email" ? "Sends from your Gmail; replies thread normally. ⌘+Enter to send." : "Sends from your business line. ⌘+Enter to send."}
+        {channel === "email"
+          ? emailMode === "new"
+            ? "Sends from your Gmail as a new conversation, not in the old thread. ⌘+Enter to send."
+            : "Sends from your Gmail as a reply in this thread. ⌘+Enter to send."
+          : "Sends from your business line. ⌘+Enter to send."}
         <SaveAsTemplate kind={channel} subject={subject} body={body} />
         {channel === "text" && body.length > 160 && ` ${Math.ceil(body.length / 153)} texts.`}
       </div>
