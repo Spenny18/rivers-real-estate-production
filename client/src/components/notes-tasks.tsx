@@ -8,13 +8,24 @@
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, CheckCircle2, Circle, Download, Loader2, Plus, StickyNote, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCheck, CheckCircle2, Circle, Download, Loader2, Plus, StickyNote, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { apiErrorMessage, apiRequest } from "@/lib/queryClient";
 import { downloadAuthed } from "@/lib/authed-blob";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 export interface TaskRow {
   uid: string;
@@ -327,11 +338,96 @@ export function NoteActions({ uid, body }: { uid: string; body: string | null })
   );
 }
 
+// ---- Clear tasks in bulk -------------------------------------------------------------------
+
+type ClearScope = "overdue" | "open";
+
+/** Start of today, local time: tasks due before it are the board's "Overdue". */
+function startOfToday(): string {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.toISOString();
+}
+
+/** "Mark all done" for the overdue tasks, or every open one, with a confirm and an undo. */
+function ClearTasksDialog({ scope, onClose }: { scope: ClearScope | null; onClose: () => void }) {
+  const { toast } = useToast();
+  const refresh = useRefresh();
+  const body = (dryRun: boolean) => (scope === "overdue" ? { before: startOfToday(), dryRun } : { dryRun });
+  // The board shows at most 300, so ask the server how many there really are.
+  const { data: preview, isLoading } = useQuery<{ count: number }>({
+    queryKey: [`${TASKS_KEY}/complete-all`, scope],
+    queryFn: async () => (await apiRequest("POST", `${TASKS_KEY}/complete-all`, body(true))).json(),
+    enabled: scope !== null,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const undo = useMutation({
+    mutationFn: async (uids: string[]) => (await apiRequest("POST", `${TASKS_KEY}/reopen`, { uids })).json() as Promise<{ reopened: number }>,
+    onSuccess: (r) => {
+      refresh();
+      toast({ title: `Reopened ${r.reopened.toLocaleString("en-CA")} task${r.reopened === 1 ? "" : "s"}` });
+    },
+    onError: (e) => toast({ title: "Couldn't undo", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+  const clear = useMutation({
+    mutationFn: async () => (await apiRequest("POST", `${TASKS_KEY}/complete-all`, body(false))).json() as Promise<{ count: number; uids: string[] }>,
+    onSuccess: (r) => {
+      onClose();
+      refresh();
+      toast({
+        title: `Marked ${r.count.toLocaleString("en-CA")} task${r.count === 1 ? "" : "s"} done`,
+        description: "They're under Done if you need one back.",
+        action:
+          r.uids.length > 0 ? (
+            <ToastAction altText="Undo" onClick={() => undo.mutate(r.uids)}>
+              Undo
+            </ToastAction>
+          ) : undefined,
+      });
+    },
+    onError: (e) => toast({ title: "Couldn't clear the tasks", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+  const n = preview?.count ?? 0;
+  const what = scope === "overdue" ? "overdue" : "open";
+  return (
+    <AlertDialog open={scope !== null} onOpenChange={(o) => !o && !clear.isPending && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {isLoading ? `Mark all ${what} tasks done?` : `Mark ${n.toLocaleString("en-CA")} ${what} task${n === 1 ? "" : "s"} done?`}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {scope === "overdue"
+              ? "Every task due before today is completed, including the ones from Follow Up Boss. Today's and upcoming tasks stay open."
+              : "Every open task is completed, including today's and upcoming ones."}{" "}
+            Nothing is deleted: they move to Done, and you can undo right after.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={clear.isPending}>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={isLoading || n === 0 || clear.isPending}
+            onClick={(e) => {
+              e.preventDefault();
+              clear.mutate();
+            }}
+            data-testid="button-confirm-clear-tasks"
+          >
+            {clear.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Mark all done"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 // ---- The Tasks tab -----------------------------------------------------------------------
 
 export function TaskBoard({ onOpenContact }: { onOpenContact: (id: string) => void }) {
   const [status, setStatus] = useState<"open" | "done">("open");
   const [adding, setAdding] = useState(false);
+  const [clearing, setClearing] = useState<ClearScope | null>(null);
   const { data, isLoading } = useQuery<TasksResponse>({ queryKey: [`${TASKS_KEY}?status=${status}`] });
   const tasks = data?.tasks ?? [];
   const groups = useMemo(() => {
@@ -361,6 +457,11 @@ export function TaskBoard({ onOpenContact }: { onOpenContact: (id: string) => vo
           </Button>
         )}
         <div className="flex gap-1 ml-auto">
+          {status === "open" && tasks.length > 0 && (
+            <Button size="sm" variant="outline" onClick={() => setClearing("open")} className="rounded-sm text-[11px] h-8 mr-2" data-testid="button-clear-open-tasks">
+              <CheckCheck className="h-3.5 w-3.5 mr-1" /> Mark all done
+            </Button>
+          )}
           {(["open", "done"] as const).map((s) => (
             <Button key={s} size="sm" variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)} className="rounded-sm text-[11px] h-8">
               {s === "open" ? "Open" : "Done"}
@@ -376,6 +477,7 @@ export function TaskBoard({ onOpenContact }: { onOpenContact: (id: string) => vo
           </CardContent>
         </Card>
       )}
+      <ClearTasksDialog scope={clearing} onClose={() => setClearing(null)} />
       {isLoading ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : tasks.length === 0 ? (
@@ -386,8 +488,20 @@ export function TaskBoard({ onOpenContact }: { onOpenContact: (id: string) => vo
         groups.map((g) => (
           <Card key={g.label}>
             <CardContent className="p-4">
-              <div className={`font-display text-[10px] tracking-[0.18em] mb-1 ${g.label === "Overdue" ? "text-destructive" : "text-muted-foreground"}`}>
-                {g.label.toUpperCase()} · {g.rows.length}
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className={`font-display text-[10px] tracking-[0.18em] ${g.label === "Overdue" ? "text-destructive" : "text-muted-foreground"}`}>
+                  {g.label.toUpperCase()} · {g.rows.length}
+                </div>
+                {g.label === "Overdue" && (
+                  <button
+                    type="button"
+                    onClick={() => setClearing("overdue")}
+                    className="text-[12px] underline underline-offset-2 text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                    data-testid="button-clear-overdue-tasks"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" /> Mark all overdue done
+                  </button>
+                )}
               </div>
               {g.rows.map((t) => (
                 <TaskItem key={t.uid} t={t} showContact onOpenContact={onOpenContact} />

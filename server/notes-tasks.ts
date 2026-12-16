@@ -141,6 +141,37 @@ export function setTaskDone(uid: string, done: boolean): boolean {
   return true;
 }
 
+/**
+ * Complete open tasks in bulk: every open task, or only those due before
+ * `before`. Returns the uids it completed, so the change can be undone with
+ * reopenTasks. With dryRun, counts them and changes nothing.
+ */
+export function completeOpenTasks(opts: { before?: string; dryRun?: boolean } = {}): { count: number; uids: string[] } {
+  const where = ["kind = 'task'", "completed = 0"];
+  const vals: unknown[] = [];
+  if (opts.before) {
+    where.push("due_at IS NOT NULL AND due_at < ?");
+    vals.push(new Date(opts.before).toISOString());
+  }
+  const uids = (sqlite.prepare(`SELECT uid FROM crm_activities WHERE ${where.join(" AND ")}`).all(...vals) as Array<{ uid: string }>).map((r) => r.uid);
+  if (opts.dryRun || uids.length === 0) return { count: uids.length, uids: opts.dryRun ? [] : uids };
+  const done = sqlite.prepare(`UPDATE crm_activities SET completed = 1 WHERE uid = ? AND kind = 'task'`);
+  sqlite.transaction((list: string[]) => {
+    for (const uid of list) done.run(uid);
+  })(uids);
+  return { count: uids.length, uids };
+}
+
+/** Reopen tasks by uid (the undo for completeOpenTasks). Returns how many were reopened. */
+export function reopenTasks(uids: string[]): number {
+  const open = sqlite.prepare(`UPDATE crm_activities SET completed = 0 WHERE uid = ? AND kind = 'task' AND completed = 1`);
+  let n = 0;
+  sqlite.transaction((list: string[]) => {
+    for (const uid of list) n += open.run(uid).changes;
+  })(uids);
+  return n;
+}
+
 export interface TaskRow {
   uid: string;
   title: string | null;

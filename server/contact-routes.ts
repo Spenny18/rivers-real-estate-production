@@ -12,7 +12,7 @@ import { storage } from "./storage";
 import { createNativeContact, findContact } from "./contacts";
 import { createContactAlert, listContactAlerts, suggestAlert } from "./contact-alerts";
 import { contactEditState, editContact } from "./contact-edits";
-import { addNote, addTask, deleteNote, deleteTask, editNote, editTask, listTasks, setTaskDone, taskCounts } from "./notes-tasks";
+import { addNote, addTask, completeOpenTasks, deleteNote, deleteTask, editNote, editTask, listTasks, reopenTasks, setTaskDone, taskCounts } from "./notes-tasks";
 import { exportSummary, writeExport } from "./crm-export";
 import { buildReport } from "./crm-reports";
 import { PUSH_KINDS, listDevices, notify, pushSettings, removeSubscription, saveSubscription, savePushSettings, vapidKeys } from "./push";
@@ -193,6 +193,21 @@ export function registerContactRoutes(app: Express, deps: { requireAuth: Middlew
       return res.status(400).json({ message: "Only tasks made in the app can be edited; Follow Up Boss's can be completed." });
     }
     res.json({ ok: true });
+  });
+
+  // Clear the list in one go: complete every open task, or only those due before
+  // `before` (the Tasks tab sends the start of today, for "overdue"). The uids come
+  // back so the change can be undone with /reopen. dryRun only counts them.
+  app.post("/api/admin/crm/tasks/complete-all", requireAuth, (req, res) => {
+    const b = z.object({ before: isoDate.optional(), dryRun: z.boolean().optional() }).safeParse(req.body ?? {});
+    if (!b.success) return res.status(400).json({ message: b.error.issues[0]?.message ?? "Invalid request" });
+    res.json(completeOpenTasks(b.data));
+  });
+
+  app.post("/api/admin/crm/tasks/reopen", requireAuth, (req, res) => {
+    const b = z.object({ uids: z.array(z.string()).max(50_000) }).safeParse(req.body ?? {});
+    if (!b.success) return res.status(400).json({ message: b.error.issues[0]?.message ?? "Invalid request" });
+    res.json({ reopened: reopenTasks(b.data.uids) });
   });
 
   app.delete("/api/admin/crm/tasks", requireAuth, (req, res) => {
