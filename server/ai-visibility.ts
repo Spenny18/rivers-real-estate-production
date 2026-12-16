@@ -10,7 +10,8 @@
 //
 // Engines (each is skipped when its key is missing):
 //   ChatGPT     OPENAI_API_KEY      Responses API + web_search
-//               AI_VIS_OPENAI_MODEL (default gpt-5-mini)
+//               AI_VIS_OPENAI_MODEL (default gpt-6.1-terra; gpt-5-mini was
+//               shut down by OpenAI on 2026-12-11)
 //   Perplexity  PERPLEXITY_API_KEY  Sonar API (searches the web itself)
 //               AI_VIS_PERPLEXITY_MODEL (default sonar)
 //   Google AI Overviews and Google AI Mode
@@ -116,7 +117,7 @@ export function configuredEngines(): Engine[] {
 }
 
 /** Rough cost of one question on one engine, including the Claude extraction. */
-const ENGINE_COST: Record<Engine, number> = { chatgpt: 0.03, perplexity: 0.03, google_aio: 0.015, google_ai_mode: 0.015 };
+const ENGINE_COST: Record<Engine, number> = { chatgpt: 0.04, perplexity: 0.03, google_aio: 0.015, google_ai_mode: 0.015 };
 
 const SYSTEM_HINT =
   "The person asking lives in or is moving to Calgary, Alberta, Canada. Answer as you normally would, " +
@@ -135,7 +136,7 @@ async function askChatGpt(question: string): Promise<EngineAnswer> {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
     body: JSON.stringify({
-      model: process.env.AI_VIS_OPENAI_MODEL || "gpt-5-mini",
+      model: process.env.AI_VIS_OPENAI_MODEL?.trim() || "gpt-6.1-terra",
       instructions: SYSTEM_HINT,
       input: question,
       tools: [{ type: "web_search" }],
