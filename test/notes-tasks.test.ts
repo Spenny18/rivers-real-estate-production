@@ -61,6 +61,42 @@ test("a task imported from Follow Up Boss can be completed here, but not edited"
   assert.equal(nt.setTaskDone("task:9001", false), true);
   assert.equal(nt.listTasks({ status: "open" }).some((t) => t.uid === "task:9001"), true);
 });
+test("open tasks can be completed in bulk, overdue only or all, and the change undone", () => {
+  for (const t of nt.listTasks({ status: "open", limit: 1000 })) nt.setTaskDone(t.uid, true);
+  const day = 86400_000;
+  const old1 = nt.addTask({ title: "Old call", dueAt: new Date(Date.now() - 30 * day).toISOString() });
+  const old2 = nt.addTask({ title: "Old follow-up", dueAt: new Date(Date.now() - 2 * day).toISOString(), contactId: "77" });
+  const fub = {
+    uid: "task:9100", kind: "task", fubId: "9100", contactFubId: "77", title: "FUB overdue", body: null, direction: null, outcome: null,
+    durationSeconds: null, occurredAt: now, dueAt: new Date(Date.now() - 10 * day).toISOString(), completed: false, assignedTo: null, raw: "{}", syncedAt: now,
+  };
+  storage.upsertCrmActivities([fub]);
+  const future = nt.addTask({ title: "Next week", dueAt: new Date(Date.now() + 7 * day).toISOString() });
+  const startOfToday = new Date(Date.now() - day / 2).toISOString();
+
+  // A dry run counts without changing anything.
+  assert.deepEqual(nt.completeOpenTasks({ before: startOfToday, dryRun: true }), { count: 3, uids: [] });
+  assert.equal(nt.listTasks().length, 4);
+
+  // Overdue only: the future task stays open, FUB's are included.
+  const r = nt.completeOpenTasks({ before: startOfToday });
+  assert.equal(r.count, 3);
+  assert.deepEqual(new Set(r.uids), new Set([old1, old2, "task:9100"]));
+  assert.deepEqual(nt.listTasks().map((t) => t.uid), [future]);
+
+  // Undo reopens exactly those.
+  assert.equal(nt.reopenTasks(r.uids), 3);
+  assert.equal(nt.listTasks().length, 4);
+  assert.equal(nt.reopenTasks(r.uids), 0); // already open
+
+  // Everything open.
+  const all = nt.completeOpenTasks();
+  assert.equal(all.count, 4);
+  assert.equal(nt.listTasks().length, 0);
+  assert.equal(nt.completeOpenTasks().count, 0);
+  nt.reopenTasks(all.uids);
+});
+
 test("CSV cells are quoted when they need to be, and credentials are left out", () => {
   assert.equal(csvCell('a, "b"'), '"a, ""b"""');
   assert.equal(csvCell(null), "");
