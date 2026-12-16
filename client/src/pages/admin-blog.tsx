@@ -91,7 +91,10 @@ export default function AdminBlogPage() {
     queryKey: ["/api/admin/blog"],
   });
   const posts = data ?? [];
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  // ?post=<slug> opens that post — the top search bar links here.
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
+    typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("post"),
+  );
   const [draft, setDraft] = useState<AdminBlogPost | null>(null);
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "draft" | "published">("all");

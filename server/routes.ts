@@ -616,6 +616,14 @@ export async function registerRoutes(
     const { registerTagRoutes } = await import("./tag-routes");
     registerTagRoutes(app, { requireAuth });
 
+    // The top search bar (⌘K): contacts, tasks, deals, listings, MLS,
+    // emails, posts and pages in one query. See server/global-search.ts.
+    const { globalSearch } = await import("./global-search");
+    app.get("/api/admin/search", requireAuth, (req, res) => {
+      const q = typeof req.query.q === "string" ? req.query.q : "";
+      res.json({ q, groups: globalSearch(q) });
+    });
+
     const { registerCrmRoutes } = await import("./crm-routes");
     registerCrmRoutes(app, { requireAuth });
 
