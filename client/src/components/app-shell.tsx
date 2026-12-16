@@ -8,7 +8,6 @@ import {
   Home,
   Users,
   Megaphone,
-  Search,
   Bell,
   Sun,
   Moon,
@@ -44,7 +43,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { GlobalSearch, type SearchablePage } from "@/components/global-search";
 import { useAuth } from "@/lib/auth";
 
 interface NavItem {
@@ -130,6 +129,12 @@ const primaryNav: NavGroup[] = [
 const secondaryNav: NavItem[] = [
   { label: "View Public Site", icon: Globe, href: "/" },
 ];
+
+/** Every page in the sidebar, for the top search bar to jump to. */
+const searchablePages: SearchablePage[] = primaryNav.flatMap((g) => [
+  ...(g.href ? [{ label: g.label, href: g.href, icon: g.icon }] : []),
+  ...(g.children ?? []).map((c) => ({ label: c.label, href: c.href, icon: c.icon, section: g.label })),
+]);
 
 const testId = (label: string) => `nav-${label.toLowerCase().replace(/\s/g, "-")}`;
 
@@ -458,17 +463,7 @@ export function AppShell({
         </div>
 
         <div className="hidden sm:flex flex-1 justify-center max-w-xl mx-auto">
-          <div className="relative w-full">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" strokeWidth={1.6} />
-            <Input
-              placeholder="Search listings, leads, addresses…"
-              className="pl-9 h-9 bg-secondary border-transparent focus-visible:bg-background rounded-sm text-[13px]"
-              data-testid="input-global-search"
-            />
-            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 hidden md:inline-flex items-center px-1.5 h-5 text-[10px] font-medium text-muted-foreground bg-background border border-border rounded-sm">
-              ⌘K
-            </kbd>
-          </div>
+          <GlobalSearch pages={searchablePages} />
         </div>
 
         <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
