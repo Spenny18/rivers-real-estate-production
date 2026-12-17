@@ -149,8 +149,12 @@ test("a lead Claude wasn't sure of still becomes a lead when it has an email", a
   assert.equal(storage.getLead(row.leadId!)!.email, "sam.unsure@example.com");
 });
 
-test("parked emails with an email or phone are imported, oldest first; ones with neither stay", () => {
+test("parked emails with an email or phone are imported, oldest first, without starting action plans; ones with neither stay", async () => {
   const { sqlite } = storageMod;
+  const plans = await import("../server/automations");
+  const plan = plans.createAutomation({ name: "New lead", trigger: { type: "new_lead" } as any });
+  plans.updateAutomation(plan.id, { mode: "review" });
+  const runs = () => (sqlite.prepare(`SELECT COUNT(*) AS n FROM automation_runs WHERE automation_id = ?`).get(plan.id) as any).n;
   const now = Date.now();
   const park = (gmailId: string, ago: number, extracted: object) =>
     sqlite
@@ -171,6 +175,19 @@ test("parked emails with an email or phone are imported, oldest first; ones with
   assert.equal(status("p-old"), "imported");
   assert.equal(status("p-new"), "follow_up");
   assert.equal(status("p-none"), "needs_review");
+  // The backlog gets contacts, but no plan starts for it.
+  assert.equal(runs(), 0);
   // Running it again does nothing.
   assert.deepEqual(intake.importParkedLeads(), { imported: 0, attached: 0 });
+
+  // A new lead email afterwards still starts the plan.
+  const row = await intake.processLeadEmail(intake.sourceForSender("noreply@rew.ca")!, {
+    gmailId: "g9",
+    from: "noreply@rew.ca",
+    subject: "New homeseeker",
+    body: "Name: Fresh Lead\nEmail: fresh@example.com",
+    receivedAt: new Date().toISOString(),
+  });
+  assert.equal(row.status, "imported");
+  assert.equal(runs(), 1);
 });

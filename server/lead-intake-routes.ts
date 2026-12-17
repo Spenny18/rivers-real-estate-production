@@ -47,7 +47,7 @@ export function registerLeadIntakeRoutes(app: Express, deps: { requireAuth: Midd
   const { requireAuth } = deps;
 
   // Emails parked under Needs review by the older, stricter rules that do
-  // carry an email or phone become leads now (and start their action plans).
+  // carry an email or phone become leads now, without starting action plans.
   try {
     importParkedLeads();
   } catch (e: any) {

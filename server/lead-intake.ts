@@ -24,7 +24,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { sqlite, storage } from "./storage";
 import { addressesIn, decode, walk, type GmailMessage } from "./gmail-inbox";
-import { createNativeContact, findContact, withoutLeadAlerts } from "./contacts";
+import { createNativeContact, findContact, asBackfill } from "./contacts";
 import { findListingByAddress } from "./showings";
 
 sqlite.exec(`
@@ -485,8 +485,9 @@ function actOnReading(id: number, source: LeadSource, data: Extracted, model: st
  * (reminders about people not in contacts, readings Claude wasn't sure of)
  * that do have an email or phone: import them now, oldest first, so a second
  * reminder about the same person attaches to the first. Uses what was already
- * read; nothing is sent to Claude. No new-lead texts or pushes for these:
- * Spencer was already told about each one when it was parked.
+ * read; nothing is sent to Claude. These are a backlog, so no new-lead
+ * action plans start for them, and no texts or pushes go out (Spencer was
+ * told about each one when it was parked).
  */
 export function importParkedLeads(): { imported: number; attached: number } {
   const rows = (
@@ -502,7 +503,7 @@ export function importParkedLeads(): { imported: number; attached: number } {
     data.phone = cleanPhone(data.phone);
     if (!data.email && !data.phone) continue;
     try {
-      withoutLeadAlerts(() => actOnReading(row.id, source, data, row.model));
+      asBackfill(() => actOnReading(row.id, source, data, row.model));
     } catch (e: any) {
       console.warn("[lead-intake] couldn't import parked email", row.id, e?.message ?? e);
       continue;
