@@ -11,9 +11,11 @@
 //      what they asked about and whether it's a lead at all (a source's
 //      newsletters and account notices aren't).
 //   3. A lead with an email or phone becomes a lead + contact, matched to an
-//      existing contact by email then phone. Anything Claude isn't sure of, or
-//      that carries no contact details (ReferralExchange's "a referral is
-//      waiting" emails), waits under "Needs review" on the Enquiries page.
+//      existing contact by email then phone, and the new-lead action plans
+//      start. A reminder about someone already in contacts is attached to
+//      them instead. Only an email that carries no way to reach the person
+//      (ReferralExchange's "a referral is waiting" emails) waits under
+//      "Needs review" on the Enquiries page.
 //
 // Every email that came through here is kept (lead_intake_emails), with what
 // was read from it, so a wrong reading can be checked against the original.
@@ -22,7 +24,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { sqlite, storage } from "./storage";
 import { addressesIn, decode, walk, type GmailMessage } from "./gmail-inbox";
-import { createNativeContact, findContact } from "./contacts";
+import { createNativeContact, findContact, withoutLeadAlerts } from "./contacts";
 import { findListingByAddress } from "./showings";
 
 sqlite.exec(`
@@ -428,25 +430,39 @@ export async function readIntake(id: number, mode: "live" | "sample" = "live"): 
 
   if (!data.isLead) return updateIntake(id, { status: "not_a_lead", reason: data.note, extracted: data, model });
   if (mode === "sample") return updateIntake(id, { status: "sample", reason: data.note, extracted: data, model });
-  if (data.isFollowUp) {
-    // Not a new lead: attach it to the person it's about, or ask.
-    const contactId = findContact(data.email, data.phone);
-    if (contactId) return updateIntake(id, { status: "follow_up", reason: data.note, extracted: data, contactFubId: contactId, model });
-    return updateIntake(id, { status: "needs_review", reason: `Reminder about someone not in your contacts. ${data.note}`, extracted: data, model });
-  }
-  if (!data.confident || !data.name || (!data.email && !data.phone)) {
-    const missing = !data.email && !data.phone ? "No email or phone in the email. " : "";
-    const reason = `${missing}${data.note}`.trim();
-    updateIntake(id, { status: "needs_review", reason, extracted: data, model });
+  const parked = actOnReading(id, source, data, model);
+  if (parked) {
     // Alert now, so a lead the app can't import itself doesn't wait for
     // Follow Up Boss to announce it. Once per email (re-reads don't repeat it).
     await import("./lead-alerts")
-      .then((m) => m.alertForReview({ id, source: source.label, name: data.name, email: data.email, phone: data.phone, note: reason }))
+      .then((m) => m.alertForReview({ id, source: source.label, name: data.name, email: data.email, phone: data.phone, note: parked }))
       .catch((e) => console.warn("[lead-intake] review alert:", e?.message ?? e));
-    return;
   }
+}
+
+/**
+ * Turn a reading that is about a lead into a lead, attach it to the contact
+ * it's about, or park it. Anything with an email or a phone number becomes a
+ * lead on its own, so the new-lead action plans start without a click: only
+ * an email with no way to reach the person waits under Needs review.
+ * Returns the review reason when it was parked, null otherwise.
+ */
+function actOnReading(id: number, source: LeadSource, data: Extracted, model: string | null): string | null {
+  const contactId = findContact(data.email, data.phone);
+  if (data.isFollowUp && contactId) {
+    // A reminder about someone already in contacts: not a new lead.
+    updateIntake(id, { status: "follow_up", reason: data.note, extracted: data, contactFubId: contactId, model });
+    return null;
+  }
+  if (!data.email && !data.phone) {
+    const reason = `No email or phone in the email. ${data.note}`.trim();
+    updateIntake(id, { status: "needs_review", reason, extracted: data, model });
+    return reason;
+  }
+  // A reminder about someone who isn't in contacts yet is still a lead: the
+  // service is telling Spencer they're waiting, and the app never took them in.
   const made = createLeadFromIntake(source, {
-    name: data.name,
+    name: data.name ?? "",
     email: data.email,
     phone: data.phone,
     message: leadMessage(source, data),
@@ -461,4 +477,40 @@ export async function readIntake(id: number, mode: "live" | "sample" = "live"): 
     model,
   });
   if (!made.duplicate) console.log(`[lead-intake] new ${source.label} lead #${made.leadId}`);
+  return null;
+}
+
+/**
+ * Leads parked under Needs review before they were imported on their own
+ * (reminders about people not in contacts, readings Claude wasn't sure of)
+ * that do have an email or phone: import them now, oldest first, so a second
+ * reminder about the same person attaches to the first. Uses what was already
+ * read; nothing is sent to Claude. No new-lead texts or pushes for these:
+ * Spencer was already told about each one when it was parked.
+ */
+export function importParkedLeads(): { imported: number; attached: number } {
+  const rows = (
+    sqlite.prepare(`SELECT * FROM lead_intake_emails WHERE status = 'needs_review' AND extracted IS NOT NULL AND lead_id IS NULL ORDER BY received_at ASC`).all() as any[]
+  ).map(rowFrom);
+  let imported = 0;
+  let attached = 0;
+  for (const row of rows) {
+    const data = row.extracted!;
+    const source = LEAD_SOURCES.find((s) => s.label === row.source);
+    if (!source || !data.isLead) continue;
+    data.email = cleanEmail(data.email);
+    data.phone = cleanPhone(data.phone);
+    if (!data.email && !data.phone) continue;
+    try {
+      withoutLeadAlerts(() => actOnReading(row.id, source, data, row.model));
+    } catch (e: any) {
+      console.warn("[lead-intake] couldn't import parked email", row.id, e?.message ?? e);
+      continue;
+    }
+    const after = getIntake(row.id)!;
+    if (after.status === "imported" || after.status === "duplicate") imported++;
+    else if (after.status === "follow_up") attached++;
+  }
+  if (imported || attached) console.log(`[lead-intake] imported ${imported} parked lead email(s), attached ${attached} reminder(s)`);
+  return { imported, attached };
 }

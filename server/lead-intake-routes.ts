@@ -12,6 +12,7 @@ import {
   LEAD_SOURCES,
   createLeadFromIntake,
   getIntake,
+  importParkedLeads,
   intakeReadiness,
   intakeSeen,
   leadEmailText,
@@ -44,6 +45,14 @@ function header(msg: GmailMessage, name: string): string {
 
 export function registerLeadIntakeRoutes(app: Express, deps: { requireAuth: Middleware }) {
   const { requireAuth } = deps;
+
+  // Emails parked under Needs review by the older, stricter rules that do
+  // carry an email or phone become leads now (and start their action plans).
+  try {
+    importParkedLeads();
+  } catch (e: any) {
+    console.warn("[lead-intake] importing parked leads:", e?.message ?? e);
+  }
 
   app.get("/api/admin/lead-intake", requireAuth, (_req, res) => {
     const gmail = inboxReadiness();
