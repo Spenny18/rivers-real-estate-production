@@ -3,50 +3,24 @@
 // Follow Up Boss has been cancelled. Its people, deals, pipelines and history
 // were imported into the app's database and stay here; nothing syncs from it.
 
-import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
-import { useEffect, useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
-import { RecentlyActiveList, WebActivityPanel } from "@/components/web-activity";
-import { EditContactForm, NewContactDialog } from "@/components/contact-forms";
-import { ContactNotesTasks, ExportCard, NoteActions, TaskBoard } from "@/components/notes-tasks";
+import { RecentlyActiveList } from "@/components/web-activity";
+import { NewContactDialog } from "@/components/contact-forms";
+import { ExportCard, TaskBoard } from "@/components/notes-tasks";
 import { SmartListContacts, SmartListsBar } from "@/components/smart-lists";
 import { CrmReports } from "@/components/crm-reports";
-import { CommunityReportSubsPanel } from "@/components/community-reports";
-import { ContactTagsEditor } from "@/components/tags";
-import { ContactPropertyAlerts } from "@/components/property-alerts";
-import { ContactEmailPreferences } from "@/components/email-preferences";
-import { ContactRecords } from "@/components/contact-records";
+import { ContactPage } from "@/components/contact-page";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Activity,
-  Archive,
-  CalendarClock,
-  CheckCircle2,
-  FileText,
-  Loader2,
-  Mail,
-  MessageSquare,
-  Phone,
-  Search,
-  Send,
-  TrendingUp,
-  Users,
-  Plus,
-} from "lucide-react";
-import { Link } from "wouter";
-import { apiErrorMessage, apiRequest } from "@/lib/queryClient";
-import { useToast } from "@/hooks/use-toast";
+import { Activity, Archive, Loader2, Mail, Phone, Search, TrendingUp, Users, Plus } from "lucide-react";
+import { Link, useLocation, useSearch } from "wouter";
+import { KIND_ICON, duration, money, when, type CrmActivity, type CrmContact, type CrmDeal } from "@/lib/crm";
+import { contactIdFromSearch, searchWithContact } from "@shared/contact-url";
 
 // ---- Types ------------------------------------------------------------------
 
@@ -67,89 +41,7 @@ interface Overview {
   openTasks: CrmActivity[];
 }
 
-interface CrmContact {
-  fubId: string;
-  origin?: "app" | "fub";
-  tags?: string | null;
-  name: string | null;
-  email: string | null;
-  phone: string | null;
-  stage: string | null;
-  source: string | null;
-  assignedTo: string | null;
-  fubCreatedAt: string | null;
-  lastActivityAt: string | null;
-  // On the detail view: imported fields that have been edited in the app.
-  editedFields?: string[];
-}
-
-interface CrmActivity {
-  id: number;
-  uid?: string;
-  kind: string;
-  contactFubId: string | null;
-  title: string | null;
-  body: string | null;
-  direction: string | null;
-  outcome: string | null;
-  durationSeconds: number | null;
-  occurredAt: string | null;
-  dueAt: string | null;
-  completed: boolean;
-}
-
-interface CrmDeal {
-  fubId: string;
-  name: string | null;
-  value: number | null;
-  // The counts in the overview are computed on stageFubId, so the cards match
-  // on it too. Matching on stageName instead put a deal in every column whose
-  // stage happened to share a name, and showed none at all when a deal had an
-  // id but no mapped name.
-  stageFubId: string | null;
-  stageName: string | null;
-  status: string | null;
-  contactFubId: string | null;
-}
-
 // ---- Helpers ----------------------------------------------------------------
-
-function money(n: number): string {
-  if (!Number.isFinite(n) || n === 0) return "$0";
-  if (Math.abs(n) >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
-  if (Math.abs(n) >= 1_000) return `$${Math.round(n / 1_000)}K`;
-  return `$${Math.round(n).toLocaleString("en-CA")}`;
-}
-
-function when(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-CA", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(d);
-}
-
-function duration(seconds: number | null): string | null {
-  if (!seconds || seconds <= 0) return null;
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return m > 0 ? `${m}m ${s}s` : `${s}s`;
-}
-
-const KIND_ICON: Record<string, typeof Phone> = {
-  call: Phone,
-  text: MessageSquare,
-  event: Activity,
-  note: FileText,
-  email: Mail,
-  task: CheckCircle2,
-  appointment: CalendarClock,
-};
 
 /** Debounce so typing in the search box isn't one request per keystroke. */
 function useDebounced<T>(value: T, ms: number): T {
@@ -164,16 +56,28 @@ function useDebounced<T>(value: T, ms: number): T {
 // =============================================================================
 
 export default function AdminCrmPage() {
-  const qc = useQueryClient();
-  const { toast } = useToast();
   const [search, setSearch] = useState("");
-  // ?contact=<fubId> opens that contact straight away — the link in a
-  // "back on the site" alert email lands here.
   // The smart list showing on the Contacts tab; null is "All contacts".
   const [smartList, setSmartList] = useState<number | null>(null);
-  const [openContact, setOpenContact] = useState<string | null>(() =>
-    typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("contact"),
-  );
+  // A contact opens as a full page at ?contact=<fubId> (shared/contact-url.ts),
+  // the way Follow Up Boss opens a person. Every link the app and its alert
+  // emails send lands on it, Back returns to the list, and a reload keeps it.
+  const [location, navigate] = useLocation();
+  const searchString = useSearch();
+  const openContact = contactIdFromSearch(searchString);
+  // The list stays mounted (hidden) under an open contact, so its tab, search
+  // and smart list are as they were on the way back; the scroll is put back too.
+  const listScroll = useRef(0);
+  const scroller = () => document.querySelector("main");
+  const setOpenContact = (id: string | null) => {
+    if (id && !openContact) listScroll.current = scroller()?.scrollTop ?? 0;
+    navigate(`${location}${searchWithContact(searchString, id)}`);
+  };
+  useLayoutEffect(() => {
+    const main = scroller();
+    if (!main) return;
+    main.scrollTop = openContact ? 0 : listScroll.current;
+  }, [openContact]);
   const [activityKind, setActivityKind] = useState<string>("all");
 
   const { data: overview, isLoading } = useQuery<Overview>({
@@ -194,49 +98,7 @@ export default function AdminCrmPage() {
   const { data: deals = [] } = useQuery<CrmDeal[]>({
     queryKey: ["/api/admin/crm/deals?limit=500"],
   });
-  const { data: detail, isFetching: detailFetching } = useQuery<{
-    contact: CrmContact;
-    activities: CrmActivity[];
-    deals: CrmDeal[];
-  }>({
-    queryKey: [`/api/admin/crm/contacts/${openContact}`],
-    enabled: !!openContact,
-  });
-
-  // Email goes out through Spencer's own Google mailbox, so it threads with
-  // replies. A connection
-  // made before this existed lacks the send scope, which is worth saying up
-  // front rather than at the moment someone presses Send.
-  const { data: emailStatus } = useQuery<{ ok: boolean; reason?: string }>({
-    queryKey: ["/api/admin/crm/email-status"],
-  });
-  const [composeOpen, setComposeOpen] = useState(false);
   const [newContactOpen, setNewContactOpen] = useState(false);
-  const [editingContact, setEditingContact] = useState(false);
-  const [subject, setSubject] = useState("");
-  const [emailBody, setEmailBody] = useState("");
-  const attachments = useAttachments();
-
-  const sendEmail = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", `/api/admin/crm/contacts/${openContact}/email`, {
-        subject,
-        body: emailBody,
-        attachmentIds: attachments.ids,
-      });
-      return (await res.json()) as { messageId: string };
-    },
-    onSuccess: () => {
-      setComposeOpen(false);
-      setSubject("");
-      setEmailBody("");
-      attachments.clear();
-      qc.invalidateQueries({ queryKey: [`/api/admin/crm/contacts/${openContact}`] });
-      toast({ title: "Sent", description: "It's in your Gmail Sent folder and this contact's history." });
-    },
-    onError: (e) =>
-      toast({ title: "Couldn't send", description: apiErrorMessage(e), variant: "destructive" }),
-  });
 
   // Both lists arrive already filtered by the query above.
   const filteredContacts = contacts;
@@ -246,8 +108,11 @@ export default function AdminCrmPage() {
     contacts.find((c) => c.fubId === fubId)?.name ?? null;
 
   return (
-    <AppShell pageTitle="CRM">
-      <div className="p-6 max-w-[1200px] mx-auto">
+    <AppShell pageTitle={openContact ? "Contact" : "CRM"}>
+      {openContact && (
+        <ContactPage key={openContact} contactId={openContact} onBack={() => setOpenContact(null)} />
+      )}
+      <div className={`p-6 max-w-[1200px] mx-auto ${openContact ? "hidden" : ""}`} data-testid="crm-list-view">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
           <div>
             <h1 className="font-serif text-3xl text-foreground" style={{ letterSpacing: "-0.01em" }}>
@@ -556,248 +421,7 @@ export default function AdminCrmPage() {
         )}
       </div>
 
-      {/* ---- Contact detail ---- */}
       <NewContactDialog open={newContactOpen} onOpenChange={setNewContactOpen} onCreated={(id) => setOpenContact(id)} />
-      <Dialog
-        open={!!openContact}
-        onOpenChange={(o) => {
-          if (!o) {
-            setOpenContact(null);
-            setEditingContact(false);
-          }
-        }}
-      >
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="font-serif text-2xl flex items-center gap-2.5">
-              {detail?.contact.name ?? "Contact"}
-              {detailFetching && (
-                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground shrink-0" />
-              )}
-            </DialogTitle>
-          </DialogHeader>
-          {detail && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center gap-3 text-[12px] -mt-2">
-                {detail.contact.origin === "app" ? (
-                  <Badge variant="outline">Added in app</Badge>
-                ) : (
-                  <span className="text-muted-foreground">Imported from Follow Up Boss</span>
-                )}
-                <Link
-                  href={`/admin/inbox?contact=${encodeURIComponent(detail.contact.fubId)}`}
-                  className="underline underline-offset-2 text-muted-foreground hover:text-foreground"
-                >
-                  Open in Inbox
-                </Link>
-                {!editingContact && (
-                  <button
-                    onClick={() => setEditingContact(true)}
-                    className="underline underline-offset-2 text-muted-foreground hover:text-foreground"
-                    data-testid="button-edit-contact"
-                  >
-                    Edit contact
-                  </button>
-                )}
-              </div>
-              {detail.contact.origin !== "app" && (detail.contact.editedFields?.length ?? 0) > 0 && (
-                <div className="text-[12px] text-muted-foreground -mt-2" data-testid="contact-edited-fields">
-                  Edited here: {detail.contact.editedFields!.join(", ")}.
-                </div>
-              )}
-              {editingContact && (
-                <div className="space-y-1.5">
-                  <EditContactForm contact={detail.contact} onDone={() => setEditingContact(false)} />
-                </div>
-              )}
-              <ContactNotesTasks contactId={detail.contact.fubId} />
-              {/* ---- Compose ----
-                  Sends from Spencer's own mailbox, so a reply threads against it. */}
-              {detail.contact.email && (
-                <div className="rounded-sm border border-border p-3.5">
-                  {composeOpen ? (
-                    <div className="space-y-2.5">
-                      <div className="text-[12px] text-muted-foreground">
-                        To <span className="text-foreground">{detail.contact.email}</span>
-                      </div>
-                      <Input
-                        value={subject}
-                        onChange={(e) => setSubject(e.target.value)}
-                        placeholder="Subject"
-                        data-testid="input-email-subject"
-                        className="rounded-sm"
-                      />
-                      <textarea
-                        value={emailBody}
-                        onChange={(e) => setEmailBody(e.target.value)}
-                        placeholder="Write your message…"
-                        rows={7}
-                        data-testid="input-email-body"
-                        className="w-full text-[14px] leading-relaxed rounded-sm border border-border bg-transparent p-3 resize-y"
-                        onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()}
-                        onDrop={(e) => {
-                          if (!e.dataTransfer.files.length) return;
-                          e.preventDefault();
-                          attachments.add(e.dataTransfer.files);
-                        }}
-                      />
-                      <AttachmentChips files={attachments.files} onRemove={attachments.remove} />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          onClick={() => sendEmail.mutate()}
-                          disabled={sendEmail.isPending || !subject.trim() || !emailBody.trim() || attachments.uploading || attachments.hasErrors}
-                          data-testid="button-send-email"
-                          className="rounded-sm text-[11px] font-display tracking-[0.14em]"
-                        >
-                          {sendEmail.isPending ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin mr-2" /> SENDING…
-                            </>
-                          ) : (
-                            <>
-                              <Send className="h-3.5 w-3.5 mr-2" /> SEND
-                            </>
-                          )}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setComposeOpen(false)}
-                          className="rounded-sm text-[11px]"
-                        >
-                          CANCEL
-                        </Button>
-                        <AttachButton onFiles={attachments.add} />
-                        <span className="text-[11.5px] text-muted-foreground">
-                          Sends from your Gmail, so replies come back to you normally.
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setComposeOpen(true)}
-                        disabled={!emailStatus?.ok}
-                        data-testid="button-compose-email"
-                        className="rounded-sm text-[11px] font-display tracking-[0.14em]"
-                      >
-                        <Send className="h-3.5 w-3.5 mr-2" /> EMAIL
-                      </Button>
-                      {emailStatus && !emailStatus.ok && (
-                        <span className="text-[12px] text-muted-foreground leading-relaxed">
-                          {emailStatus.reason}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-muted-foreground">
-                {detail.contact.email && (
-                  <a href={`mailto:${detail.contact.email}`} className="inline-flex items-center gap-1.5 hover:text-foreground">
-                    <Mail className="h-3.5 w-3.5" />
-                    {detail.contact.email}
-                  </a>
-                )}
-                {detail.contact.phone && (
-                  <a href={`tel:${detail.contact.phone}`} className="inline-flex items-center gap-1.5 hover:text-foreground">
-                    <Phone className="h-3.5 w-3.5" />
-                    {detail.contact.phone}
-                  </a>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {detail.contact.stage && <Badge variant="outline">{detail.contact.stage}</Badge>}
-                {detail.contact.source && <Badge variant="outline">{detail.contact.source}</Badge>}
-                {detail.contact.assignedTo && (
-                  <Badge variant="outline">{detail.contact.assignedTo}</Badge>
-                )}
-              </div>
-              <ContactTagsEditor contactId={detail.contact.fubId} />
-
-              {detail.deals.length > 0 && (
-                <div>
-                  <div className="font-display text-[10px] tracking-[0.18em] text-muted-foreground mb-2">
-                    DEALS
-                  </div>
-                  <div className="space-y-1.5">
-                    {detail.deals.map((d) => (
-                      <div key={d.fubId} className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-secondary/40">
-                        <span className="text-[13px]">{d.name ?? "Untitled"}</span>
-                        <span className="text-[13px] text-muted-foreground">
-                          {d.stageName} · {money(d.value ?? 0)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <ContactRecords
-                contact={{
-                  fubId: detail.contact.fubId,
-                  name: detail.contact.name,
-                  email: detail.contact.email,
-                  phone: detail.contact.phone,
-                  stage: detail.contact.stage,
-                }}
-              />
-
-              <ContactPropertyAlerts fubId={detail.contact.fubId} contactName={detail.contact.name} />
-
-              {detail.contact.email && (
-                <CommunityReportSubsPanel
-                  email={detail.contact.email}
-                  name={detail.contact.name ?? detail.contact.email}
-                  crmContactId={detail.contact.fubId}
-                />
-              )}
-
-              {detail.contact.email && <ContactEmailPreferences email={detail.contact.email} />}
-
-              {detail.contact.email && <WebActivityPanel email={detail.contact.email} />}
-
-              <div>
-                <div className="font-display text-[10px] tracking-[0.18em] text-muted-foreground mb-2">
-                  HISTORY
-                </div>
-                {detail.activities.length === 0 ? (
-                  <p className="text-[13px] text-muted-foreground">Nothing recorded yet.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {detail.activities.map((a) => {
-                      const Icon = KIND_ICON[a.kind] ?? Activity;
-                      return (
-                        <div key={a.id} className="flex items-start gap-2.5">
-                          <Icon className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-1" />
-                          <div className="min-w-0">
-                            <div className="text-[13px]">
-                              {a.title ?? a.kind}
-                              {a.direction ? ` · ${a.direction}` : ""}
-                              {duration(a.durationSeconds) ? ` · ${duration(a.durationSeconds)}` : ""}
-                            </div>
-                            {a.body && (
-                              <p className="text-[12.5px] text-foreground/75 leading-relaxed whitespace-pre-line">{a.body}</p>
-                            )}
-                            <div className="text-[11.5px] text-muted-foreground">
-                              {when(a.occurredAt)}
-                              {a.kind === "note" && a.uid && <NoteActions uid={a.uid} body={a.body} />}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </AppShell>
   );
 }
