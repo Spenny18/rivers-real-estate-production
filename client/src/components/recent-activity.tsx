@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Eye, Home, MailOpen, MousePointerClick, UserPlus, MessageSquare, Heart, Reply } from "lucide-react";
 import { timeAgo } from "@/lib/mock-data";
+import { ContactAvatar } from "@/components/contact-avatar";
 
 type Kind = "visit" | "listing" | "open" | "click" | "signup" | "inquiry" | "saved" | "reply";
 
@@ -113,9 +114,12 @@ export function RecentActivity() {
                     <tr key={r.key} className="hover:bg-secondary/40" data-testid="row-activity">
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-8 h-8 shrink-0 rounded-full bg-secondary text-foreground flex items-center justify-center text-[11px] font-medium">
-                            {initials(r.name, r.email)}
-                          </span>
+                          <ContactAvatar
+                            email={r.email}
+                            initials={initials(r.name, r.email)}
+                            className="w-8 h-8"
+                            fallbackClassName="bg-secondary text-foreground text-[11px] font-medium"
+                          />
                           {r.contactFubId ? (
                             <Link href={`/admin/crm?contact=${encodeURIComponent(r.contactFubId)}`} className="truncate hover:underline underline-offset-2">
                               {name}

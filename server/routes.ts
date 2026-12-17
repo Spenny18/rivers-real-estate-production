@@ -624,6 +624,19 @@ export async function registerRoutes(
       res.json({ q, groups: globalSearch(q) });
     });
 
+    // A contact's email profile picture (Gravatar), shown in place of their
+    // initials. 404 when they have none. See server/contact-photo.ts.
+    const { contactPhoto } = await import("./contact-photo");
+    app.get("/api/admin/contact-photo", requireAuth, async (req, res) => {
+      const email = typeof req.query.email === "string" ? req.query.email : "";
+      const photo = await contactPhoto(email);
+      res.setHeader("Cache-Control", "private, max-age=86400");
+      if (!photo) return res.status(404).end();
+      res.setHeader("Content-Type", photo.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(photo.body);
+    });
+
     const { registerCrmRoutes } = await import("./crm-routes");
     registerCrmRoutes(app, { requireAuth });
 
