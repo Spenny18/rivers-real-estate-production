@@ -452,10 +452,36 @@ function actOnReading(id: number, source: LeadSource, data: Extracted, model: st
   if (data.isFollowUp && contactId) {
     // A reminder about someone already in contacts: not a new lead.
     updateIntake(id, { status: "follow_up", reason: data.note, extracted: data, contactFubId: contactId, model });
+    settleTwins(id);
     return null;
   }
   if (!data.email && !data.phone) {
-    const reason = `No email or phone in the email. ${data.note}`.trim();
+    // ReferralExchange's "new referral" notice never has the person's details:
+    // they come in the acceptance email moments after Spencer accepts it,
+    // under the same referral ID. If that one is already in, this is the same lead.
+    const twin = takenTwin(id);
+    if (twin) {
+      updateIntake(id, {
+        status: "duplicate",
+        reason: `Same referral as ${twin.name}: the details came in a later email`,
+        extracted: data,
+        leadId: twin.leadId,
+        contactFubId: twin.contactFubId,
+        model,
+      });
+      return null;
+    }
+    // The details are in another email about this referral that was only read,
+    // not acted on (an older one read as a sample): use them.
+    const detailed = sameReferral(id).find((r) => r.extracted?.isLead && (cleanEmail(r.extracted.email) || cleanPhone(r.extracted.phone)));
+    if (detailed) {
+      const x = detailed.extracted!;
+      return actOnReading(id, source, { ...x, email: cleanEmail(x.email), phone: cleanPhone(x.phone), isFollowUp: true, message: x.message ?? data.message, link: data.link ?? x.link }, model);
+    }
+    const ref = referralIdOf(id);
+    const reason = ref
+      ? `No contact details yet. ReferralExchange sends them when you accept referral ${ref}; this clears itself once that email arrives.`
+      : `No email or phone in the email. ${data.note}`.trim();
     updateIntake(id, { status: "needs_review", reason, extracted: data, model });
     return reason;
   }
@@ -477,7 +503,57 @@ function actOnReading(id: number, source: LeadSource, data: Extracted, model: st
     model,
   });
   if (!made.duplicate) console.log(`[lead-intake] new ${source.label} lead #${made.leadId}`);
+  settleTwins(id);
   return null;
+}
+
+// ---- Emails about the same referral --------------------------------------------------------
+
+/** The source's own ID for the referral ("Referral ID# 13951642"), from the stored email. */
+export function referralIdIn(text: string | null | undefined): string | null {
+  return (text ?? "").match(/Referral\s+ID\s*#?\s*:?\s*(\d{5,})/i)?.[1] ?? null;
+}
+
+function referralIdOf(id: number): string | null {
+  const r = sqlite.prepare(`SELECT body_text, subject FROM lead_intake_emails WHERE id = ?`).get(id) as { body_text: string | null; subject: string | null } | undefined;
+  return referralIdIn(r?.body_text) ?? referralIdIn(r?.subject);
+}
+
+/** Other emails from the same source about the same referral ID. */
+function sameReferral(id: number): IntakeRow[] {
+  const ref = referralIdOf(id);
+  const row = getIntake(id);
+  if (!ref || !row) return [];
+  return (
+    sqlite
+      .prepare(`SELECT * FROM lead_intake_emails WHERE id != ? AND source = ? AND (body_text LIKE ? OR subject LIKE ?)`)
+      .all(id, row.source, `%${ref}%`, `%${ref}%`) as any[]
+  )
+    .map(rowFrom)
+    .filter((r) => referralIdIn(r.bodyText) === ref || referralIdIn(r.subject) === ref);
+}
+
+/** An email about the same referral that already became (or was attached to) a contact. */
+function takenTwin(id: number): { name: string; leadId: number | null; contactFubId: string } | null {
+  const t = sameReferral(id).find((r) => r.contactFubId && ["imported", "duplicate", "follow_up"].includes(r.status));
+  if (!t) return null;
+  return { name: t.extracted?.name || "a later email", leadId: t.leadId, contactFubId: t.contactFubId! };
+}
+
+/** This email made or found the contact: clear details-less emails about the same referral from Needs review. */
+function settleTwins(id: number) {
+  const row = getIntake(id);
+  if (!row?.contactFubId) return;
+  for (const t of sameReferral(id)) {
+    if (t.status !== "needs_review" || t.leadId) continue;
+    if (t.extracted?.email || t.extracted?.phone) continue;
+    updateIntake(t.id, {
+      status: "duplicate",
+      reason: `Same referral as ${row.extracted?.name || "a later email"}: the details came in a later email`,
+      leadId: row.leadId,
+      contactFubId: row.contactFubId,
+    });
+  }
 }
 
 /**
@@ -501,7 +577,6 @@ export function importParkedLeads(): { imported: number; attached: number } {
     if (!source || !data.isLead) continue;
     data.email = cleanEmail(data.email);
     data.phone = cleanPhone(data.phone);
-    if (!data.email && !data.phone) continue;
     try {
       asBackfill(() => actOnReading(row.id, source, data, row.model));
     } catch (e: any) {
@@ -509,6 +584,7 @@ export function importParkedLeads(): { imported: number; attached: number } {
       continue;
     }
     const after = getIntake(row.id)!;
+    if (after.status === "needs_review") continue;
     if (after.status === "imported" || after.status === "duplicate") imported++;
     else if (after.status === "follow_up") attached++;
   }

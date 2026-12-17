@@ -191,3 +191,44 @@ test("parked emails with an email or phone are imported, oldest first, without s
   assert.equal(row.status, "imported");
   assert.equal(runs(), 1);
 });
+
+test("a referral notice with no details is settled by the acceptance email with the same referral ID, in either order", async () => {
+  const source = intake.sourceForSender("support@referralexchange.com")!;
+  const notice = (g: string, ref: string) =>
+    intake.processLeadEmail(source, {
+      gmailId: g,
+      from: "support@referralexchange.com",
+      subject: "New Buyer Referral in Airdrie from ReferralExchange",
+      body: `Hi Spencer, a new Buyer referral is available. Call 888-881-7520.\n(ref: Referral ID# ${ref})`,
+      receivedAt: new Date().toISOString(),
+    });
+  const accepted = (g: string, ref: string, name: string, email: string) =>
+    intake.processLeadEmail(source, {
+      gmailId: g,
+      from: "referralconfirmation@referralexchange.com",
+      subject: `ReferralExchange Referral Agreement Acceptance Confirmation - ${name} - 30%`,
+      body: `Thank you for accepting this referral.\nName: ${name}\nEmail: ${email}\n(ref: Referral ID# ${ref})`,
+      receivedAt: new Date().toISOString(),
+    });
+
+  // Notice first: it waits, saying why, then clears when the acceptance arrives.
+  const n1 = await notice("r1", "13951501");
+  assert.equal(n1.status, "needs_review");
+  assert.match(n1.reason!, /accept referral 13951501/);
+  const a1 = await accepted("r2", "13951501", "Sienna P", "sienna.ref@example.com");
+  assert.equal(a1.status, "imported");
+  const n1After = intake.getIntake(n1.id)!;
+  assert.equal(n1After.status, "duplicate");
+  assert.equal(n1After.leadId, a1.leadId);
+
+  // Acceptance first: the notice is settled straight away.
+  const a2 = await accepted("r3", "13951777", "Ali A", "ali.ref@example.com");
+  const n2 = await notice("r4", "13951777");
+  assert.equal(n2.status, "duplicate");
+  assert.equal(n2.contactFubId, a2.contactFubId);
+
+  // A notice for a referral never accepted keeps waiting.
+  const n3 = await notice("r5", "13951642");
+  assert.equal(n3.status, "needs_review");
+  assert.equal(intake.referralIdIn("(ref: Referral ID# 13951642)"), "13951642");
+});
