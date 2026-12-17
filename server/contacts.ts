@@ -210,6 +210,20 @@ export function mergeContactInto(fromId: string, toId: string) {
 
 // Every lead the app creates gets a contact, and starts any new-lead
 // automations (server/automations.ts). See storage.createLead.
+let quietLeads = false;
+/**
+ * Create leads inside fn as a backfill: each still gets its contact, but no
+ * new-lead action plans start and Spencer isn't texted or notified about each.
+ */
+export function asBackfill<T>(fn: () => T): T {
+  quietLeads = true;
+  try {
+    return fn();
+  } finally {
+    quietLeads = false;
+  }
+}
+
 storage.onLeadCreated = (lead) => {
   let contact: { id: string; created: boolean } | null = null;
   try {
@@ -218,6 +232,8 @@ storage.onLeadCreated = (lead) => {
     console.error("[contacts] couldn't create a contact for lead", lead.id, e?.message ?? e);
   }
   if (!contact) return;
+  // A backfill (asBackfill): the contact only, no plans and no alert.
+  if (quietLeads) return;
   try {
     onNewLead(lead, contact.id);
   } catch (e: any) {
