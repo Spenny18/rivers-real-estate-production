@@ -59,7 +59,9 @@ export default function DashboardPage() {
   const listings = listingsQuery.data ?? [];
   const leads = leadsQuery.data ?? [];
   const activeListings = listings.filter((l) => l.status === "active");
-  const newLeadCount = leads.filter((l) => l.status === "new").length;
+  // Enquiries from the last week still marked new (server/lead-summary.ts), same as the Enquiries page.
+  const summaryQuery = useQuery<{ total: number; newThisWeek: number; tours: number }>({ queryKey: ["/api/leads/summary"] });
+  const newLeadCount = summaryQuery.data?.newThisWeek ?? 0;
 
   // Leads in the last 30 days vs the 30 before, from the real lead records.
   const DAY = 86_400_000;

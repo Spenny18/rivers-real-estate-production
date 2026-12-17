@@ -1440,6 +1440,12 @@ export async function registerRoutes(
     res.json(storage.listLeads());
   });
 
+  // Enquiries page header and sidebar badge (server/lead-summary.ts).
+  app.get("/api/leads/summary", requireAuth, async (_req, res) => {
+    const { leadSummary } = await import("./lead-summary");
+    res.json(leadSummary());
+  });
+
   app.patch("/api/leads/:id", requireAuth, (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!req.body.status) return res.status(400).json({ message: "status required" });
