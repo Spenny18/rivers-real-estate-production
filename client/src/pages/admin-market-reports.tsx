@@ -11,6 +11,9 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Textarea } from "@/components/ui/textarea";
+import { RadiusPicker, type Centre } from "@/components/radius-picker";
 import {
   Select,
   SelectContent,
@@ -18,14 +21,69 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Eye, FileDown, Loader2, Plus, Trash2, Layers, Image as ImageIcon, RefreshCw } from "lucide-react";
+import { Eye, FileDown, Loader2, Plus, Trash2, Layers, Image as ImageIcon, RefreshCw, Sparkles, SlidersHorizontal, X } from "lucide-react";
 import { apiErrorMessage, apiRequest, apiUrl } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuthedImage } from "@/lib/authed-blob";
 
-type Kind = "city" | "subdivision" | "district";
-const KIND_LABEL: Record<Kind, string> = { city: "City", subdivision: "Community", district: "District" };
-const KIND_PLURAL: Record<Kind, string> = { city: "cities", subdivision: "communities", district: "districts" };
+type Kind = "city" | "subdivision" | "district" | "radius";
+const KIND_LABEL: Record<Kind, string> = { city: "City", subdivision: "Community", district: "District", radius: "Radius" };
+const KIND_PLURAL: Record<Kind, string> = { city: "cities", subdivision: "communities", district: "districts", radius: "places" };
+
+/** Mirrors server/report-filters.ts ReportFilters. */
+interface Filters {
+  radius?: { lat: number; lng: number; km: number; label: string };
+  yearMin?: number;
+  yearMax?: number;
+  sqftMin?: number;
+  sqftMax?: number;
+  garageMin?: number;
+  features?: string[];
+}
+interface FilterOptions {
+  features: Array<{ key: string; label: string }>;
+  garage: Array<{ min: number; label: string }>;
+}
+interface Match {
+  months: number;
+  sales: number;
+  medianSoldPrice: number | null;
+  active: number;
+  featureData: { known: number; total: number } | null;
+  title: string;
+  filterLine: string | null;
+}
+interface Draft {
+  kind: Kind | null;
+  name: string | null;
+  city: string | null;
+  cls: Cls | null;
+  filters: Filters | null;
+  notes: string[];
+  unapplied: string[];
+}
+
+const GARAGE_SHORT: Record<number, string> = { 1: "Garage", 2: "Double garage+", 3: "Triple garage+", 4: "4-car garage+" };
+
+/** A short line for lists: "Built 2005–2015 · 2,500+ sq ft · Walkout basement". */
+function describe(f: Filters | null | undefined, featureLabel: (k: string) => string): string {
+  if (!f) return "";
+  const out: string[] = [];
+  if (f.yearMin != null && f.yearMax != null) out.push(`Built ${f.yearMin}–${f.yearMax}`);
+  else if (f.yearMin != null) out.push(`Built ${f.yearMin}+`);
+  else if (f.yearMax != null) out.push(`Built ≤${f.yearMax}`);
+  if (f.sqftMin != null && f.sqftMax != null) out.push(`${f.sqftMin.toLocaleString()}–${f.sqftMax.toLocaleString()} sq ft`);
+  else if (f.sqftMin != null) out.push(`${f.sqftMin.toLocaleString()}+ sq ft`);
+  else if (f.sqftMax != null) out.push(`under ${f.sqftMax.toLocaleString()} sq ft`);
+  if (f.garageMin) out.push(GARAGE_SHORT[f.garageMin] ?? `${f.garageMin}+ garage`);
+  for (const k of f.features ?? []) out.push(featureLabel(k));
+  return out.join(" · ");
+}
+
+const intOrUndef = (v: string): number | undefined => {
+  const n = Number(v.replace(/[^0-9]/g, ""));
+  return v.trim() && Number.isFinite(n) && n > 0 ? n : undefined;
+};
 type Cls = "detached" | "semi_detached" | "row" | "apartment" | "all";
 
 const CLASS_LABEL: Record<Cls, string> = {
@@ -53,6 +111,7 @@ interface Preset {
   name: string;
   city: string | null;
   cls: Cls;
+  filters: Filters | null;
 }
 interface StoredReport {
   id: number;
@@ -67,6 +126,7 @@ interface StoredReport {
   png1Url: string;
   png2Url: string;
   png3Url: string | null;
+  filters: Filters | null;
   generatedAt: string;
 }
 interface ReportsPayload {
@@ -121,6 +181,79 @@ export default function AdminMarketReportsPage() {
   const [search, setSearch] = useState("");
   const [previewKey, setPreviewKey] = useState<string | null>(null);
 
+  // ---- Custom filters ----
+  const filterOptions = useQuery<FilterOptions>({ queryKey: ["/api/admin/market/reports/filter-options"] });
+  const featureLabel = (k: string) => filterOptions.data?.features.find((f) => f.key === k)?.label ?? k;
+  const [showFilters, setShowFilters] = useState(false);
+  const [centre, setCentre] = useState<Centre | null>(null);
+  const [km, setKm] = useState(2);
+  const [yearMin, setYearMin] = useState("");
+  const [yearMax, setYearMax] = useState("");
+  const [sqftMin, setSqftMin] = useState("");
+  const [sqftMax, setSqftMax] = useState("");
+  const [garageMin, setGarageMin] = useState(0);
+  const [features, setFeatures] = useState<string[]>([]);
+  const [describeText, setDescribeText] = useState("");
+  const [reading, setReading] = useState<{ notes: string[]; unapplied: string[] } | null>(null);
+
+  const filters = useMemo<Filters | null>(() => {
+    const f: Filters = {};
+    if (kind === "radius" && centre) f.radius = { lat: centre.lat, lng: centre.lng, km, label: centre.label };
+    f.yearMin = intOrUndef(yearMin);
+    f.yearMax = intOrUndef(yearMax);
+    f.sqftMin = intOrUndef(sqftMin);
+    f.sqftMax = intOrUndef(sqftMax);
+    if (garageMin) f.garageMin = garageMin;
+    if (features.length) f.features = features;
+    const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Filters;
+    return Object.keys(clean).length ? clean : null;
+  }, [kind, centre, km, yearMin, yearMax, sqftMin, sqftMax, garageMin, features]);
+  const filtersJson = filters ? JSON.stringify(filters) : "";
+  const activeFilterCount = [yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features].filter(Boolean).length;
+
+  const clearFilters = () => {
+    setYearMin("");
+    setYearMax("");
+    setSqftMin("");
+    setSqftMax("");
+    setGarageMin(0);
+    setFeatures([]);
+    setReading(null);
+  };
+
+  const interpret = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("POST", "/api/admin/market/reports/interpret", { text: describeText });
+      return ((await r.json()) as { draft: Draft }).draft;
+    },
+    onSuccess: (d) => {
+      // Fill the form; every field stays editable.
+      if (d.kind) {
+        setKind(d.kind);
+        if (d.kind === "radius" && d.filters?.radius) {
+          setCentre({ lat: d.filters.radius.lat, lng: d.filters.radius.lng, label: d.filters.radius.label, city: d.city });
+          setKm(d.filters.radius.km);
+          setName("");
+          setCity(d.city);
+        } else if (d.name) {
+          setName(d.name);
+          setCity(d.city);
+        }
+      }
+      if (d.cls) setCls(d.cls);
+      const f = d.filters ?? {};
+      setYearMin(f.yearMin ? String(f.yearMin) : "");
+      setYearMax(f.yearMax ? String(f.yearMax) : "");
+      setSqftMin(f.sqftMin ? String(f.sqftMin) : "");
+      setSqftMax(f.sqftMax ? String(f.sqftMax) : "");
+      setGarageMin(f.garageMin ?? 0);
+      setFeatures(f.features ?? []);
+      setShowFilters(true);
+      setReading({ notes: d.notes, unapplied: d.unapplied });
+    },
+    onError: (e) => toast({ title: "Couldn't read that", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+
   useEffect(() => {
     if (reports.data?.defaultPeriod && !period) setPeriod(reports.data.defaultPeriod);
   }, [reports.data?.defaultPeriod, period]);
@@ -132,19 +265,28 @@ export default function AdminMarketReportsPage() {
   }, [reports.data?.defaultPeriod]);
 
   const options = useMemo(() => {
+    if (kind === "radius") return [];
     const list = kind === "city" ? scopes.data?.cities ?? [] : kind === "district" ? scopes.data?.districts ?? [] : scopes.data?.subdivisions ?? [];
     const q = search.trim().toLowerCase();
     return (q ? list.filter((o) => o.name.toLowerCase().includes(q)) : list).slice(0, 40);
   }, [scopes.data, kind, search]);
 
-  const query = name && period ? `kind=${kind}&name=${encodeURIComponent(name)}${city ? `&city=${encodeURIComponent(city)}` : ""}&cls=${cls}&period=${period}` : null;
+  const scopeReady = kind === "radius" ? !!centre : !!name;
+  const query =
+    scopeReady && period
+      ? `kind=${kind}&name=${encodeURIComponent(kind === "radius" ? "radius" : name)}${city ? `&city=${encodeURIComponent(city)}` : ""}&cls=${cls}&period=${period}${filtersJson ? `&filters=${encodeURIComponent(filtersJson)}` : ""}`
+      : null;
+  // How many sales fit, before anything is rendered. Only worth asking once
+  // filters narrow the scope.
+  const matchQuery = query && filters ? query.replace(/&period=[^&]*/, "") : null;
+  const match = useQuery<Match>({ queryKey: [`/api/admin/market/reports/match?${matchQuery}`], enabled: !!matchQuery });
   const page1 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=1` : null);
   const page2 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=2` : null);
   const page3 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=3` : null);
 
   const generate = useMutation({
     mutationFn: async () => {
-      const r = await apiRequest("POST", "/api/admin/market/reports/generate", { kind, name, city, cls, period });
+      const r = await apiRequest("POST", "/api/admin/market/reports/generate", { kind, name: kind === "radius" ? "radius" : name, city, cls, period, filters });
       return (await r.json()) as { report: StoredReport };
     },
     onSuccess: (r) => {
@@ -155,7 +297,7 @@ export default function AdminMarketReportsPage() {
   });
 
   const addPreset = useMutation({
-    mutationFn: async () => apiRequest("POST", "/api/admin/market/reports/presets", { kind, name, city, cls }),
+    mutationFn: async () => apiRequest("POST", "/api/admin/market/reports/presets", { kind, name: kind === "radius" ? "radius" : name, city, cls, filters }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["/api/admin/market/reports/presets"] });
       toast({ title: "Added to the monthly set" });
@@ -188,7 +330,7 @@ export default function AdminMarketReportsPage() {
       let done = 0;
       for (const r of rows) {
         setRegenerating(r.id);
-        await apiRequest("POST", "/api/admin/market/reports/generate", { kind: r.kind, name: r.name, city: r.city, cls: r.cls, period: r.period });
+        await apiRequest("POST", "/api/admin/market/reports/generate", { kind: r.kind, name: r.name, city: r.city, cls: r.cls, period: r.period, filters: r.filters });
         done++;
         qc.invalidateQueries({ queryKey: ["/api/admin/market/reports"] });
       }
@@ -199,7 +341,14 @@ export default function AdminMarketReportsPage() {
     onSettled: () => setRegenerating(null),
   });
   const presetList = presets.data?.presets ?? [];
-  const isPreset = presetList.some((p) => p.kind === kind && p.name === name && (p.city ?? null) === (city ?? null) && p.cls === cls);
+  const isPreset = presetList.some(
+    (p) =>
+      p.kind === kind &&
+      (kind === "radius" || p.name === name) &&
+      (p.city ?? null) === (city ?? null) &&
+      p.cls === cls &&
+      JSON.stringify(p.filters ?? null) === JSON.stringify(filters ?? null),
+  );
 
   return (
     <AppShell
@@ -250,18 +399,27 @@ export default function AdminMarketReportsPage() {
         {/* Picker */}
         <Card>
           <CardContent className="p-5">
-            <div className="grid gap-4 lg:grid-cols-[160px_1fr_180px_190px]">
+            <div className="grid gap-4 lg:grid-cols-[210px_1fr_180px_190px]">
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">Scope</label>
-                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setCity(null); }}>
+                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="subdivision">Community</SelectItem>
                     <SelectItem value="district">District (board zone)</SelectItem>
                     <SelectItem value="city">City / town</SelectItem>
+                    <SelectItem value="radius">Radius around a point</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              {kind === "radius" ? (
+                <div>
+                  <label className="eyebrow text-muted-foreground block mb-1.5">Area</label>
+                  <div className="h-10 flex items-center rounded-sm border border-border px-3 text-sm text-muted-foreground" data-testid="text-radius-scope">
+                    {centre ? `Within ${km} km of ${centre.label}` : "Pick a centre below"}
+                  </div>
+                </div>
+              ) : (
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">
                   {KIND_LABEL[kind]} {name ? `· ${name}${city ? ` (${city})` : ""}` : ""}
@@ -305,6 +463,7 @@ export default function AdminMarketReportsPage() {
                   </div>
                 )}
               </div>
+              )}
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">Property type</label>
                 <Select value={cls} onValueChange={(v) => setCls(v as Cls)}>
@@ -329,6 +488,136 @@ export default function AdminMarketReportsPage() {
               </div>
             </div>
 
+            {kind === "radius" && (
+              <div className="mt-4">
+                <RadiusPicker centre={centre} km={km} onCentre={(c) => { setCentre(c); setCity(c.city ?? "Calgary"); }} onKm={setKm} />
+              </div>
+            )}
+
+            {/* Custom filters: in words, or by hand */}
+            <div className="mt-4 rounded-sm border border-border">
+              <button
+                type="button"
+                onClick={() => setShowFilters((v) => !v)}
+                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm hover:bg-secondary"
+                data-testid="button-toggle-filters"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span className="font-medium">Custom filters</span>
+                <span className="text-muted-foreground">
+                  {activeFilterCount ? `· ${describe(filters, featureLabel)}` : "· year built, size, garage, walkout and more"}
+                </span>
+              </button>
+              {showFilters && (
+                <div className="border-t border-border px-4 py-4 space-y-4">
+                  <div>
+                    <label className="eyebrow text-muted-foreground block mb-1.5">Describe the homes</label>
+                    <div className="flex gap-2">
+                      <Textarea
+                        value={describeText}
+                        onChange={(e) => setDescribeText(e.target.value)}
+                        placeholder="e.g. Detached homes within 2 km of Aspen Woods, built 2005 to 2015, over 2,500 sq ft, triple garage and a walkout basement"
+                        className="min-h-[60px] text-sm"
+                        data-testid="input-describe"
+                      />
+                      <Button
+                        variant="outline"
+                        onClick={() => interpret.mutate()}
+                        disabled={!describeText.trim() || interpret.isPending}
+                        className="shrink-0 self-start rounded-sm font-display tracking-[0.16em] text-[11px]"
+                        data-testid="button-interpret"
+                      >
+                        {interpret.isPending ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Sparkles className="w-4 h-4 mr-1.5" />}
+                        FILL IN FILTERS
+                      </Button>
+                    </div>
+                    {reading && (
+                      <div className="mt-2 text-xs space-y-1" data-testid="text-reading">
+                        <div className="text-muted-foreground">Filled in from your description. Check the fields below and change anything that's off.</div>
+                        {reading.notes.map((n, i) => <div key={i} className="text-muted-foreground">{n}</div>)}
+                        {reading.unapplied.length > 0 && (
+                          <div className="text-amber-700 dark:text-amber-400">Not applied (no filter for it): {reading.unapplied.join("; ")}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_200px]">
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Year built</label>
+                      <div className="flex items-center gap-2">
+                        <Input value={yearMin} onChange={(e) => setYearMin(e.target.value)} placeholder="From" inputMode="numeric" className="h-9" data-testid="input-year-min" />
+                        <span className="text-muted-foreground">–</span>
+                        <Input value={yearMax} onChange={(e) => setYearMax(e.target.value)} placeholder="To" inputMode="numeric" className="h-9" data-testid="input-year-max" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Square feet (above grade)</label>
+                      <div className="flex items-center gap-2">
+                        <Input value={sqftMin} onChange={(e) => setSqftMin(e.target.value)} placeholder="Min" inputMode="numeric" className="h-9" data-testid="input-sqft-min" />
+                        <span className="text-muted-foreground">–</span>
+                        <Input value={sqftMax} onChange={(e) => setSqftMax(e.target.value)} placeholder="Max" inputMode="numeric" className="h-9" data-testid="input-sqft-max" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Garage</label>
+                      <Select value={String(garageMin)} onValueChange={(v) => setGarageMin(Number(v))}>
+                        <SelectTrigger className="h-9" data-testid="select-garage"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="0">Any</SelectItem>
+                          {(filterOptions.data?.garage ?? []).map((g) => (
+                            <SelectItem key={g.min} value={String(g.min)}>{g.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="eyebrow text-muted-foreground block mb-1.5">Must have</label>
+                    <div className="flex flex-wrap gap-x-5 gap-y-2">
+                      {(filterOptions.data?.features ?? []).map((f) => (
+                        <label key={f.key} className="flex items-center gap-2 text-sm cursor-pointer">
+                          <Checkbox
+                            checked={features.includes(f.key)}
+                            onCheckedChange={(on) => setFeatures((cur) => (on ? [...cur, f.key] : cur.filter((k) => k !== f.key)))}
+                            data-testid={`checkbox-feature-${f.key}`}
+                          />
+                          {f.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {activeFilterCount > 0 && (
+                    <button type="button" onClick={clearFilters} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" data-testid="button-clear-filters">
+                      <X className="w-3.5 h-3.5" /> Clear filters
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* What the filters leave */}
+            {matchQuery && match.data && (
+              <div
+                className={`mt-3 rounded-sm px-4 py-2.5 text-sm ${match.data.sales < 10 ? "bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" : "bg-secondary"}`}
+                data-testid="text-match"
+              >
+                <span className="font-medium">{match.data.sales} sale{match.data.sales === 1 ? "" : "s"}</span> in the last {match.data.months} months match
+                {match.data.medianSoldPrice != null && <> · median ${match.data.medianSoldPrice.toLocaleString()}</>}
+                {" · "}{match.data.active} for sale now.
+                {match.data.sales < 10 && <> A sample this small makes month-to-month numbers jumpy. Widen the radius or loosen a filter for a steadier report.</>}
+                {match.data.featureData && match.data.featureData.total > 0 && match.data.featureData.known / match.data.featureData.total < 0.9 && (
+                  <div className="mt-1 text-xs">
+                    Garage and basement details are on file for {match.data.featureData.known} of {match.data.featureData.total} sales here, so feature filters may undercount.
+                    {" "}Running <span className="font-medium">Backfill 25 months</span> on <a href="/admin/mls-sync" className="underline">MLS Sync</a> fills in the rest.
+                  </div>
+                )}
+              </div>
+            )}
+            {matchQuery && match.error && <div className="mt-3 text-sm text-destructive">{apiErrorMessage(match.error)}</div>}
+
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Button
                 onClick={() => setPreviewKey(query)}
@@ -351,7 +640,7 @@ export default function AdminMarketReportsPage() {
               <Button
                 variant="ghost"
                 onClick={() => addPreset.mutate()}
-                disabled={!name || isPreset || addPreset.isPending}
+                disabled={!scopeReady || isPreset || addPreset.isPending}
                 className="rounded-sm font-display tracking-[0.16em] text-[11px]"
                 data-testid="button-add-preset"
               >
@@ -404,6 +693,7 @@ export default function AdminMarketReportsPage() {
                         {p.kind !== "city" && p.city ? <span className="text-muted-foreground"> · {p.city}</span> : null}
                         {p.kind === "district" ? <span className="text-muted-foreground"> · district</span> : null}
                         <Badge variant="outline" className="ml-2 text-[10px] tracking-[0.1em]">{CLASS_LABEL[p.cls]}</Badge>
+                        {describe(p.filters, featureLabel) && <span className="block text-xs text-muted-foreground">{describe(p.filters, featureLabel)}</span>}
                       </span>
                       <Button variant="ghost" size="icon" onClick={() => removePreset.mutate(p.id)} aria-label="Remove" data-testid={`button-remove-preset-${p.id}`}>
                         <Trash2 className="w-4 h-4" />
@@ -452,6 +742,7 @@ export default function AdminMarketReportsPage() {
                     <li key={r.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
                       <span>
                         {r.title} <span className="text-muted-foreground">· {r.subtitle}</span>
+                        {describe(r.filters, featureLabel) && <span className="block text-xs text-muted-foreground">{describe(r.filters, featureLabel)}</span>}
                       </span>
                       <span className="flex items-center gap-1.5 shrink-0">
                         <button

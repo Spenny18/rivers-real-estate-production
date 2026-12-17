@@ -496,6 +496,16 @@ export const mlsHistory = sqliteTable("mls_history", {
   baths: real("baths"),
   sqft: integer("sqft"),
   yearBuilt: integer("year_built"),
+  // What custom market reports filter on (triple garage, walkout, …). Same
+  // column names and raw RETS strings as mls_listings, so one WHERE clause
+  // reads both tables.
+  garageSpaces: integer("garage_spaces"),
+  parkingFeatures: text("parking_features"),
+  basement: text("basement"),
+  basementDevelopment: text("basement_development"),
+  lotFeatures: text("lot_features"),
+  architecturalStyle: text("architectural_style"),
+  suite: text("suite"),
   statusChangedAt: text("status_changed_at"),
   modifiedAt: text("modified_at"),
   syncedAt: text("synced_at").notNull(),

@@ -59,6 +59,15 @@ const SELECT_FIELDS = [
   "BathroomsTotalInteger",
   "LivingAreaSF",
   "YearBuilt",
+  // Custom-report filters. The active sync selects these same fields from the
+  // same class, so they are known to exist.
+  "GarageSpaces",
+  "ParkingFeatures",
+  "Basement",
+  "BasementDevelopment",
+  "LotFeatures",
+  "ArchitecturalStyle",
+  "Suite",
   "StatusChangeTimestamp",
   "ModificationTimestamp",
   "MlsStatus",
@@ -181,6 +190,13 @@ export function normalizeHistoryRow(row: Record<string, string>): InsertMlsHisto
     baths: num(row.BathroomsTotalInteger),
     sqft: int(row.LivingAreaSF),
     yearBuilt: int(row.YearBuilt),
+    garageSpaces: int(row.GarageSpaces),
+    parkingFeatures: text(row.ParkingFeatures),
+    basement: text(row.Basement),
+    basementDevelopment: text(row.BasementDevelopment),
+    lotFeatures: text(row.LotFeatures),
+    architecturalStyle: text(row.ArchitecturalStyle),
+    suite: text(row.Suite),
     statusChangedAt,
     modifiedAt: text(row.ModificationTimestamp),
     syncedAt: new Date().toISOString(),
@@ -397,6 +413,12 @@ export async function runHistorySync(opts: {
       progress.errors.length > 0
         ? `${progress.errors.length} window(s) failed; last: ${progress.lastError}`
         : undefined;
+    try {
+      const filled = storage.fillHistoryFeaturesFromListings();
+      if (filled > 0) console.log(`[mls-history] features copied from listing rows onto ${filled} sale(s)`);
+    } catch (e) {
+      console.error("[mls-history] feature fill failed:", e);
+    }
     storage.finishSyncRun(run.id, { status, fetched, upserted, removed: 0, errorMessage });
     console.log(`[mls-history] run #${run.id} ${status}: fetched=${fetched} upserted=${upserted}`);
     return { status, fetched, upserted, errorMessage };

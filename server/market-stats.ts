@@ -28,6 +28,7 @@
 // every class including "all".
 
 import { sqlite } from "./storage";
+import { featureDataSql, filterSql, type ReportFilters } from "./report-filters";
 
 export const PROPERTY_CLASSES = ["detached", "semi_detached", "row", "apartment"] as const;
 export type PropertyClass = (typeof PROPERTY_CLASSES)[number];
@@ -42,11 +43,19 @@ export const CLASS_LABEL: Record<ClassFilter, string> = {
 };
 
 export interface Scope {
-  /** A whole city, one community, or a board district ("CAL Zone W"). */
-  kind: "city" | "subdivision" | "district";
+  /**
+   * A whole city, one community, a board district ("CAL Zone W"), or a
+   * circle on the map (`filters.radius` is the circle; `name` its title).
+   */
+  kind: "city" | "subdivision" | "district" | "radius";
   name: string;
-  /** Optional city to disambiguate a subdivision name that exists in two towns. */
+  /**
+   * Optional city to disambiguate a subdivision name that exists in two
+   * towns. For a radius, the city its centre is in (the comparison line).
+   */
   city?: string;
+  /** Year built, size, garage and features — see report-filters.ts. */
+  filters?: ReportFilters;
 }
 
 export interface MonthStats {
@@ -94,14 +103,29 @@ function classWhere(cls: ClassFilter): string {
   return cls === "all" ? `(${CLASS_SQL}) IS NOT NULL` : `(${CLASS_SQL}) = @cls`;
 }
 
-function scopeWhere(scope: Scope): string {
+function placeWhere(scope: Scope): string {
+  if (scope.kind === "radius") {
+    // The circle itself is in the filters; a radius with no circle matches nothing.
+    return scope.filters?.radius ? "1 = 1" : "0 = 1";
+  }
   if (scope.kind === "city") return `city = @name`;
   const col = scope.kind === "district" ? "district" : "subdivision";
   return scope.city ? `${col} = @name AND city = @scopeCity` : `${col} = @name`;
 }
 
+function scopeWhere(scope: Scope): string {
+  const f = filterSql(scope.filters);
+  return f.sql ? `${placeWhere(scope)} AND ${f.sql}` : placeWhere(scope);
+}
+
 function params(scope: Scope, cls: ClassFilter, extra: Record<string, unknown> = {}) {
-  return { name: scope.name, scopeCity: scope.city ?? null, cls: cls === "all" ? null : cls, ...extra };
+  return {
+    name: scope.name,
+    scopeCity: scope.city ?? null,
+    cls: cls === "all" ? null : cls,
+    ...filterSql(scope.filters).params,
+    ...extra,
+  };
 }
 
 // ---- Period arithmetic --------------------------------------------------------
@@ -134,6 +158,61 @@ export function currentPeriod(now = new Date()): string {
   const y = parts.find((p) => p.type === "year")!.value;
   const m = parts.find((p) => p.type === "month")!.value;
   return `${y}-${m}`;
+}
+
+// ---- How many sales a scope covers ---------------------------------------------
+
+export interface MatchSummary {
+  months: number;
+  /** Sales in the window that pass every filter. */
+  sales: number;
+  /** Median of those, for a sense of what the report will say. */
+  medianSoldPrice: number | null;
+  /** Active listings right now that pass every filter. */
+  active: number;
+  /**
+   * With feature filters (garage, basement, lot): of the sales that pass
+   * every other filter, how many carry any feature data at all. A low share
+   * means the feed's details are missing, not that the homes don't exist.
+   */
+  featureData: { known: number; total: number } | null;
+}
+
+/** The twelve months ending with the last complete one, before anything is rendered. */
+export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPeriod = shiftPeriod(currentPeriod(), -1)): MatchSummary {
+  const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;
+  const end = periodBounds(endPeriod).end;
+  const where = `${scopeWhere(scope)} AND ${classWhere(cls)}`;
+  const prices = (
+    sqlite
+      .prepare(
+        `SELECT close_price AS price FROM mls_history
+          WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE}
+            AND ${where}
+          ORDER BY price`,
+      )
+      .all(params(scope, cls, { start, end })) as Array<{ price: number }>
+  ).map((r) => r.price);
+  const active = (
+    sqlite.prepare(`SELECT COUNT(*) AS n FROM mls_listings WHERE status = 'Active' AND ${where}`).get(params(scope, cls)) as { n: number }
+  ).n;
+
+  let featureData: MatchSummary["featureData"] = null;
+  const dataSql = featureDataSql(scope.filters);
+  if (dataSql) {
+    const f = scope.filters!;
+    const loose: Scope = { ...scope, filters: { ...f, garageMin: undefined, features: undefined } };
+    const looseWhere = `${scopeWhere(loose)} AND ${classWhere(cls)}`;
+    const r = sqlite
+      .prepare(
+        `SELECT COUNT(*) AS total, SUM(CASE WHEN ${dataSql} THEN 1 ELSE 0 END) AS known FROM mls_history
+          WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE}
+            AND ${looseWhere}`,
+      )
+      .get(params(loose, cls, { start, end })) as { total: number; known: number | null };
+    featureData = { known: r.known ?? 0, total: r.total };
+  }
+  return { months, sales: prices.length, medianSoldPrice: median(prices), active, featureData };
 }
 
 // ---- One month --------------------------------------------------------------

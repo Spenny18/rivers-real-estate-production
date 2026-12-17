@@ -1,0 +1,225 @@
+// "Describe the homes you want a report on" — plain words to report filters.
+//
+// Spencer types something like "triple garage walkouts within 2 km of Aspen
+// Woods, built 2005–2015, over 2,500 sq ft". Claude reads it into the same
+// fields the custom-filter form has — nothing more — and this module turns
+// that reading into a draft the form is filled with: the place looked up
+// against the feed (so the centre is a real point, not a guess), every value
+// validated by parseFilters, and anything the words asked for that no filter
+// can express listed as not applied. Spencer adjusts the form and generates;
+// Claude never runs a report itself.
+
+import Anthropic from "@anthropic-ai/sdk";
+import { FEATURES, parseFilters, type ReportFilters } from "./report-filters";
+import { findPlaces } from "./report-places";
+import { listScopes, PROPERTY_CLASSES, type ClassFilter } from "./market-stats";
+
+const MODEL = process.env.REPORT_ASK_MODEL?.trim() || "claude-opus-5-5";
+
+/** What Claude is asked to return. Every field maps to one control on the form. */
+export interface Reading {
+  propertyClass: ClassFilter | null;
+  area: {
+    type: "radius" | "community" | "city" | "district" | "none";
+    /** An address, MLS® number, community or city name, as written. */
+    place: string | null;
+    km: number | null;
+  };
+  yearMin: number | null;
+  yearMax: number | null;
+  sqftMin: number | null;
+  sqftMax: number | null;
+  garageMin: number | null;
+  features: string[];
+  /** Parts of the request no field can express, in the user's words. */
+  unapplied: string[];
+}
+
+const nullable = (t: object) => ({ anyOf: [t, { type: "null" }] });
+
+const READING_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["propertyClass", "area", "yearMin", "yearMax", "sqftMin", "sqftMax", "garageMin", "features", "unapplied"],
+  properties: {
+    propertyClass: nullable({ type: "string", enum: [...PROPERTY_CLASSES, "all"] }),
+    area: {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "place", "km"],
+      properties: {
+        type: { type: "string", enum: ["radius", "community", "city", "district", "none"] },
+        place: nullable({ type: "string" }),
+        km: nullable({ type: "number" }),
+      },
+    },
+    yearMin: nullable({ type: "integer" }),
+    yearMax: nullable({ type: "integer" }),
+    sqftMin: nullable({ type: "integer" }),
+    sqftMax: nullable({ type: "integer" }),
+    garageMin: nullable({ type: "integer" }),
+    features: { type: "array", items: { type: "string", enum: FEATURES.map((f) => f.key) } },
+    unapplied: { type: "array", items: { type: "string" } },
+  },
+} as const;
+
+const SYSTEM = `You turn a Calgary real estate agent's description of a group of homes into the filters of a market report. Fill only what the description states or clearly implies; leave everything else null or empty. Never invent a place.
+
+Fields:
+- propertyClass: detached (houses, single-family), semi_detached (duplex, half duplex), row (townhouse, townhome), apartment (condo apartment), or all. null if not said.
+- area.type: "radius" when the description gives a distance around a place ("within 2 km of …", "near …" with a distance). "community" for a named Calgary community/neighbourhood without a distance. "city" for a whole city or town (Calgary, Airdrie, Cochrane, Okotoks…). "district" for a board zone like "CAL Zone W". "none" if no place.
+- area.place: the address, MLS number, community or city exactly as written. For "near" or "around" a community with no distance, use type "radius" only if a distance is given; otherwise "community".
+- area.km: the distance in kilometres (convert metres or miles). null unless type is radius.
+- yearMin / yearMax: year built range. "built in the 2000s" = 2000–2009; "a 10-year period around 2010" = 2005–2015; "newer than 2015" = yearMin 2016.
+- sqftMin / sqftMax: above-grade living area in square feet (convert square metres).
+- garageMin: garage stalls at least. single = 1, double = 2, triple = 3, four-car or quad = 4.
+- features: any of ${FEATURES.map((f) => `${f.key} (${f.label})`).join(", ")}.
+- unapplied: each part of the description that none of these fields can express (price ranges, bedrooms, "renovated kitchen", a feature not in the list), in a few of the user's words, so the agent knows it was not applied.`;
+
+export function askReadiness(): { ok: boolean; reason?: string } {
+  if (process.env.REPORT_ASK_FAKE === "1") return { ok: true };
+  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
+    return { ok: false, reason: "ANTHROPIC_API_KEY is not set on the server, so descriptions can't be read. Use the filters below." };
+  }
+  return { ok: true };
+}
+
+async function read(text: string): Promise<Reading> {
+  if (process.env.REPORT_ASK_FAKE === "1") return fakeReading(text);
+  const client = new Anthropic();
+  // A short extraction: low effort is plenty. Server-side fallback reruns a
+  // rare safety decline on another model instead of failing the box.
+  const msg = await client.beta.messages.create({
+    model: MODEL,
+    max_tokens: 4000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    output_config: { effort: "low", format: { type: "json_schema", schema: READING_SCHEMA as any } },
+    system: SYSTEM,
+    messages: [{ role: "user", content: `<<<DESCRIPTION\n${text}\nDESCRIPTION>>>` }],
+  });
+  if (msg.stop_reason === "refusal") throw new Error("Claude declined to read this description.");
+  if (msg.stop_reason === "max_tokens") throw new Error("Claude's reading was cut off. Try a shorter description.");
+  const out = msg.content
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("");
+  try {
+    return JSON.parse(out) as Reading;
+  } catch {
+    throw new Error("Claude's reading came back malformed. Try again.");
+  }
+}
+
+/** What the form is filled with. */
+export interface Draft {
+  kind: "radius" | "subdivision" | "city" | "district" | null;
+  /** The community, city or district name (not for a radius). */
+  name: string | null;
+  city: string | null;
+  cls: ClassFilter | null;
+  filters: ReportFilters | null;
+  /** In words, for the line above the form: what was understood. */
+  notes: string[];
+  /** Asked for, but nothing on the form can do it. */
+  unapplied: string[];
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * A reading → a draft. Pure apart from looking places up in the feed, so it is
+ * what the tests exercise; the reading itself is Claude's.
+ */
+export function draftFromReading(r: Reading): Draft {
+  const notes: string[] = [];
+  const unapplied = [...(r.unapplied ?? [])];
+  let kind: Draft["kind"] = null;
+  let name: string | null = null;
+  let city: string | null = null;
+  let radius: ReportFilters["radius"] | undefined;
+
+  const place = r.area?.place?.trim() || null;
+  if (r.area?.type === "radius" && place) {
+    const hit = findPlaces(place)[0];
+    if (hit) {
+      const km = r.area.km && r.area.km > 0 ? Math.min(50, Math.max(0.1, r.area.km)) : 2;
+      if (!r.area.km) notes.push("No distance given, so the radius starts at 2 km.");
+      radius = { lat: hit.lat, lng: hit.lng, km, label: hit.label };
+      kind = "radius";
+      city = hit.city ?? "Calgary";
+      if (norm(hit.label) !== norm(place)) notes.push(`Centred on ${hit.label}${hit.kind === "community" ? " (the middle of the community)" : ""}.`);
+    } else {
+      unapplied.push(`couldn't find "${place}" in the MLS® data to centre a radius on`);
+    }
+  } else if ((r.area?.type === "community" || r.area?.type === "city" || r.area?.type === "district") && place) {
+    const scopes = listScopes();
+    const list = r.area.type === "city" ? scopes.cities : r.area.type === "district" ? scopes.districts : scopes.subdivisions;
+    const want = norm(place);
+    const hit = list.find((o) => norm(o.name) === want) ?? list.find((o) => norm(o.name).includes(want) || want.includes(norm(o.name)));
+    if (hit) {
+      kind = r.area.type === "community" ? "subdivision" : r.area.type;
+      name = hit.name;
+      city = r.area.type === "city" ? null : hit.city ?? null;
+    } else {
+      unapplied.push(`no sales on file for "${place}"`);
+    }
+  }
+
+  const parsed = parseFilters({
+    radius,
+    yearMin: r.yearMin,
+    yearMax: r.yearMax,
+    sqftMin: r.sqftMin,
+    sqftMax: r.sqftMax,
+    garageMin: r.garageMin == null ? null : Math.min(4, Math.max(1, Math.round(r.garageMin))),
+    features: (r.features ?? []).filter((k) => FEATURES.some((f) => f.key === k)),
+  });
+  let filters: ReportFilters | null = null;
+  if (parsed && "error" in parsed) {
+    // One bad value (a year range backwards) shouldn't lose the rest; drop it and say so.
+    unapplied.push(parsed.error);
+    const retry = parseFilters({ radius, garageMin: r.garageMin, features: r.features });
+    filters = retry && !("error" in retry) ? retry : null;
+  } else {
+    filters = parsed;
+  }
+
+  const cls = r.propertyClass && (r.propertyClass === "all" || (PROPERTY_CLASSES as readonly string[]).includes(r.propertyClass)) ? r.propertyClass : null;
+  return { kind, name, city, cls, filters, notes, unapplied };
+}
+
+export async function interpretCriteria(text: string): Promise<Draft> {
+  const t = text.trim().slice(0, 1000);
+  if (!t) throw new Error("Describe the homes first.");
+  return draftFromReading(await read(t));
+}
+
+/**
+ * Local stand-in (REPORT_ASK_FAKE=1) for screenshots without an API key:
+ * catches the obvious phrasings only.
+ */
+export function fakeReading(text: string): Reading {
+  const t = text.toLowerCase();
+  const km = t.match(/(\d+(?:\.\d+)?)\s*(?:km|kilomet)/);
+  const of = text.match(/(?:of|around|near)\s+([A-Z0-9][^,.;]*?)(?=,|\.|;| built| over| under| with|$)/);
+  const years = t.match(/(19|20)\d{2}\s*(?:-|–|to)\s*(19|20)\d{2}/);
+  const ys = years ? years[0].match(/\d{4}/g)!.map(Number) : [];
+  const sq = t.match(/(?:over|above|at least)\s*([\d,]+)\s*(?:sq|square)/);
+  return {
+    propertyClass: /condo|apartment/.test(t) ? "apartment" : /townho|row/.test(t) ? "row" : /house|home|detached/.test(t) ? "detached" : null,
+    area: { type: km && of ? "radius" : of ? "community" : "none", place: of ? of[1].trim() : null, km: km ? Number(km[1]) : null },
+    yearMin: ys[0] ?? null,
+    yearMax: ys[1] ?? null,
+    sqftMin: sq ? Number(sq[1].replace(/,/g, "")) : null,
+    sqftMax: null,
+    garageMin: /quad|four.car/.test(t) ? 4 : /triple/.test(t) ? 3 : /double/.test(t) ? 2 : null,
+    features: [
+      /walk.?out/.test(t) ? "walkout" : null,
+      /walk.?up/.test(t) ? "walkup" : null,
+      /bungalow/.test(t) ? "bungalow" : null,
+      /green space|backs onto (a )?park/.test(t) ? "backs_green" : null,
+    ].filter(Boolean) as string[],
+    unapplied: [/(\d)\s*bed/.test(t) ? "bedroom count" : null, /\$\s*\d/.test(t) ? "price range" : null].filter(Boolean) as string[],
+  };
+}

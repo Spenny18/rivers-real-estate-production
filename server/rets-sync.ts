@@ -102,7 +102,8 @@ function normalizeListing(row: Record<string, string>, optional: Array<{ column:
     lotSize: null,
     yearBuilt: yearBuilt && Number.isFinite(yearBuilt) ? yearBuilt : null,
     parking: null,
-    garageSpaces: null,
+    // Selected all along but never kept; custom reports filter on it.
+    garageSpaces: rawInt(row.GarageSpaces),
     listDate: rawText(row.ListingContractDate) ?? null,
     statusChangedAt: rawText(row.StatusChangeTimestamp) ?? null,
     daysOnMarket: null,

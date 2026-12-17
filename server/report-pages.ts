@@ -48,6 +48,11 @@ export interface ReportData {
   period: string;
   title: string; // "Springbank Hill"
   subtitle: string; // "Detached"
+  /**
+   * Custom filters in words ("Built 2005–2015 · 2,500+ sq ft · Walkout
+   * basement"), printed under the title. Absent on standard reports.
+   */
+  filterLine?: string | null;
   cityName: string; // the city the community sits in
   months: MonthStats[]; // 13, ending at `period`
   communityYears: YearStats[]; // 10
@@ -270,10 +275,18 @@ function header(d: ReportData, page: number): string {
 
   // Title band
   parts.push(rect(0, 142, W, 44, INK));
-  parts.push(text(M, 171, d.title, { size: 18, family: FONT_SERIF, weight: 600, fill: SURFACE }));
-  const tw = textWidth(d.title, 18) * 1.05;
-  parts.push(text(M + tw + 14, 170, `· ${d.subtitle}`, { size: 10, weight: 700, tracking: 2, fill: GOLD, upper: true }));
-  parts.push(text(W - M, 170, `As of ${periodLong(d.period)}`, { size: 9.5, weight: 700, tracking: 2.5, fill: SURFACE, anchor: "end", upper: true }));
+  // A filtered report says what's in it on every page: the title moves up
+  // and the filters run underneath, inside the same band.
+  const filtered = !!d.filterLine;
+  const ty = filtered ? 164 : 171;
+  const titleSize = filtered && textWidth(d.title, 18) > 420 ? 15 : 18;
+  parts.push(text(M, ty, d.title, { size: titleSize, family: FONT_SERIF, weight: 600, fill: SURFACE }));
+  const tw = textWidth(d.title, titleSize) * 1.05;
+  parts.push(text(M + tw + 14, ty - 1, `· ${d.subtitle}`, { size: 10, weight: 700, tracking: 2, fill: GOLD, upper: true }));
+  if (filtered) {
+    parts.push(text(M, 179, d.filterLine!, { size: 8, weight: 700, tracking: 1.2, fill: GOLD, upper: true }));
+  }
+  parts.push(text(W - M, filtered ? 164 : 170, `As of ${periodLong(d.period)}`, { size: 9.5, weight: 700, tracking: 2.5, fill: SURFACE, anchor: "end", upper: true }));
 
   return parts.join("\n");
 }
@@ -563,13 +576,20 @@ export function renderPage1(d: ReportData): string {
   // Section 2: ten years, the community
   y = SECTION_Y[1];
   parts.push(sectionLabel(y, "Ten year history", `Annual median · ${d.title} ${d.subtitle}`));
-  parts.push(scopeGlyph(y, d.title, d.subtitle, d.scope.kind === "city" ? "city" : d.scope.kind === "district" ? "district" : "community"));
+  if (d.scope.kind === "radius" && d.scope.filters?.radius) {
+    const r = d.scope.filters.radius;
+    const km = Number.isInteger(r.km) ? r.km : r.km.toFixed(1).replace(/\.0$/, "");
+    parts.push(scopeGlyph(y, r.label, `${d.subtitle} · ${km} km radius`, "radius"));
+  } else {
+    parts.push(scopeGlyph(y, d.title, d.subtitle, d.scope.kind === "city" ? "city" : d.scope.kind === "district" ? "district" : "community"));
+  }
   parts.push(annualColumns({ x: CHART_X, y: y + 34, w: CHART_W, h: 180 }, d.communityYears));
 
   // Section 3: ten years, the city
   y = SECTION_Y[2];
   if (d.cityYears.length > 0) {
-    parts.push(sectionLabel(y, "City comparison", `Annual median · ${d.cityName} ${d.subtitle}`));
+    // A filtered report's city line carries the same filters (minus the circle).
+    parts.push(sectionLabel(y, "City comparison", `Annual median · ${d.cityName} ${d.subtitle}${d.filterLine ? " · same filters" : ""}`));
     parts.push(scopeGlyph(y, d.cityName, d.subtitle, "city"));
     parts.push(annualColumns({ x: CHART_X, y: y + 34, w: CHART_W, h: 180 }, d.cityYears));
   } else {
@@ -592,11 +612,14 @@ export function renderPage1(d: ReportData): string {
 }
 
 /** The property-type block beside a ten-year chart: an icon and two lines. */
-function scopeGlyph(y: number, place: string, cls: string, kind: "community" | "city" | "district"): string {
+function scopeGlyph(y: number, place: string, cls: string, kind: "community" | "city" | "district" | "radius"): string {
   const cx = M + LEFT_W / 2;
   const gy = y + 60;
   const icon =
-    kind === "city"
+    kind === "radius"
+      ? // A circle on the map around a pin
+        `<circle cx="${cx}" cy="${gy + 30}" r="32" fill="none" stroke="${INK}" stroke-width="3" stroke-dasharray="6 5"/><path d="M${cx} ${gy + 44} c-10 -14 -14 -20 -14 -27 a14 14 0 0 1 28 0 c0 7 -4 13 -14 27 Z" fill="${INK}"/><circle cx="${cx}" cy="${gy + 17}" r="5" fill="${SURFACE}"/><rect x="${cx - 52}" y="${gy + 66}" width="104" height="4" fill="${GOLD}"/>`
+      : kind === "city"
       ? // A skyline: three blocks and a spire
         `<g fill="${INK}"><rect x="${cx - 44}" y="${gy + 26}" width="18" height="34"/><rect x="${cx - 20}" y="${gy + 8}" width="22" height="52"/><rect x="${cx + 8}" y="${gy + 34}" width="16" height="26"/><rect x="${cx + 30}" y="${gy + 18}" width="12" height="42"/><rect x="${cx - 12}" y="${gy - 6}" width="6" height="14"/></g><rect x="${cx - 52}" y="${gy + 60}" width="104" height="4" fill="${GOLD}"/>`
       : kind === "district"
@@ -607,7 +630,7 @@ function scopeGlyph(y: number, place: string, cls: string, kind: "community" | "
   return [
     icon,
     text(cx, gy + 96, `Property type: ${cls}`, { size: 8.5, weight: 700, tracking: 1.2, fill: MUTED, anchor: "middle", upper: true }),
-    text(cx, gy + 116, place, { size: 13, family: FONT_SERIF, weight: 600, anchor: "middle" }),
+    text(cx, gy + 116, place, { size: textWidth(place, 13) > LEFT_W - 10 ? 10.5 : 13, family: FONT_SERIF, weight: 600, anchor: "middle" }),
   ].join("\n");
 }
 

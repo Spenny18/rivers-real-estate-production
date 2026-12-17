@@ -16,10 +16,25 @@ import {
   renderInfographic,
   sameMonthLastYear,
 } from "./market-report";
-import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, series, type ClassFilter } from "./market-stats";
+import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, series, type ClassFilter } from "./market-stats";
+import { FEATURES, GARAGE_LABEL, describeFilters } from "./report-filters";
+import { findPlaces } from "./report-places";
+import { askReadiness, interpretCriteria } from "./report-ask";
 import { buildReportData, defaultReportPeriod } from "./market-report-render";
 import { renderPageToPng } from "./render-host";
-import { SCOPE_KINDS, autofillMarketFigures, generateAllPresets, generateReport, getBatchProgress, parseReportRequest, toStored, type ScopeKind } from "./market-report-store";
+import {
+  SCOPE_KINDS,
+  addPreset,
+  autofillMarketFigures,
+  generateAllPresets,
+  generateReport,
+  getBatchProgress,
+  listPresets,
+  parseReportRequest,
+  scopeFor,
+  toStored,
+  type ScopeKind,
+} from "./market-report-store";
 
 type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 
@@ -69,7 +84,7 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     const city = req.query.city ? String(req.query.city).trim() : undefined;
     const end = req.query.end ? String(req.query.end) : undefined;
 
-    if (!(SCOPE_KINDS as readonly string[]).includes(kind)) return res.status(400).json({ message: "kind must be city, subdivision or district" });
+    if (!(SCOPE_KINDS as readonly string[]).includes(kind) || kind === "radius") return res.status(400).json({ message: "kind must be city, subdivision or district" });
     if (!name) return res.status(400).json({ message: "name is required" });
     if (cls !== "all" && !(PROPERTY_CLASSES as readonly string[]).includes(cls)) {
       return res.status(400).json({ message: `cls must be one of ${[...PROPERTY_CLASSES, "all"].join(", ")}` });
@@ -87,23 +102,68 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
 
   // ---- Community reports ------------------------------------------------------
 
+  /** What the custom-filter panel offers: feature checkboxes and garage sizes. */
+  app.get("/api/admin/market/reports/filter-options", requireAuth, (_req, res) => {
+    res.json({
+      features: FEATURES.map((f) => ({ key: f.key, label: f.label })),
+      garage: Object.entries(GARAGE_LABEL).map(([min, label]) => ({ min: Number(min), label })),
+    });
+  });
+
+  /**
+   * Plain words → a filled-in form. Nothing is generated: the draft goes
+   * back to the page for Spencer to check and adjust.
+   */
+  app.post("/api/admin/market/reports/interpret", requireAuth, async (req, res) => {
+    const ready = askReadiness();
+    if (!ready.ok) return res.status(503).json({ message: ready.reason });
+    const text = String(req.body?.text ?? "");
+    if (!text.trim()) return res.status(400).json({ message: "Describe the homes first." });
+    try {
+      res.json({ draft: await interpretCriteria(text) });
+    } catch (e: any) {
+      res.status(502).json({ message: e?.message ?? "Couldn't read that description." });
+    }
+  });
+
+  /** Addresses (and communities) with coordinates, for a radius report's centre. */
+  app.get("/api/admin/market/places", requireAuth, (req, res) => {
+    res.json({ places: findPlaces(String(req.query.q ?? "")) });
+  });
+
+  /**
+   * How many sales a scope and its filters cover over the last twelve
+   * complete months, before anything is rendered — so a report isn't built
+   * on three sales, and a feature filter on a scope whose details never
+   * synced says so.
+   */
+  app.get("/api/admin/market/reports/match", requireAuth, (req, res) => {
+    const parsed = parseReportRequest(req.query as Record<string, unknown>);
+    if ("error" in parsed) return res.status(400).json({ message: parsed.error });
+    res.json({
+      ...matchSummary(scopeFor(parsed), parsed.cls),
+      title: parsed.name,
+      filterLine: describeFilters(parsed.filters).join(" · ") || null,
+    });
+  });
+
   /** The monthly set. */
   app.get("/api/admin/market/reports/presets", requireAuth, (_req, res) => {
-    res.json({ presets: storage.listReportPresets() });
+    res.json({ presets: listPresets() });
   });
 
   app.post("/api/admin/market/reports/presets", requireAuth, (req, res) => {
     const parsed = parseReportRequest(req.body ?? {});
     if ("error" in parsed) return res.status(400).json({ message: parsed.error });
-    storage.addReportPreset({ kind: parsed.kind, name: parsed.name, city: parsed.city ?? null, cls: parsed.cls });
-    res.json({ ok: true, presets: storage.listReportPresets() });
+    addPreset(parsed);
+    res.json({ ok: true, presets: listPresets() });
   });
 
   app.delete("/api/admin/market/reports/presets/:id", requireAuth, (req, res) => {
     const id = Number((req.params as any).id);
     if (!id) return res.status(400).json({ message: "invalid id" });
     storage.deleteReportPreset(id);
-    res.json({ ok: true, presets: storage.listReportPresets() });
+    res.json({ ok: true, presets: listPresets() });
   });
 
   /** Generated reports, newest period first, optionally for one period. */
@@ -126,8 +186,7 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     if ("error" in parsed) return res.status(400).json({ message: parsed.error });
     const page = Number(req.query.page) === 3 ? 3 : Number(req.query.page) === 2 ? 2 : 1;
     try {
-      const scope = { kind: parsed.kind, name: parsed.name, city: parsed.city ?? undefined };
-      const data = buildReportData(scope, parsed.cls, parsed.period ?? defaultReportPeriod());
+      const data = buildReportData(scopeFor(parsed), parsed.cls, parsed.period ?? defaultReportPeriod());
       res.type("png").send(await renderPageToPng(data, page, 1.5));
     } catch (e: any) {
       res.status(500).json({ message: e?.message ?? "Render failed" });

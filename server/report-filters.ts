@@ -1,0 +1,357 @@
+// Finer filters for community market reports.
+//
+// A standard report covers one scope (a city, a community, a board district)
+// and one property class. These narrow it to the product a client actually
+// owns or wants: homes within a few kilometres of a point, built in a range of
+// years, inside a size band, with a triple garage or a walkout basement.
+//
+// Filters are pure SQL over columns that mls_history and mls_listings share by
+// name, so the same clause reads sold history and today's active listings and
+// every figure on the report (sales, inventory, absorption, price bands, the
+// ten-year chart) is narrowed the same way.
+//
+// Feature columns hold the feed's raw multi-value strings ("Finished,Full,
+// Walk-Out To Grade"), matched case-insensitively. A sale whose feature fields
+// were never synced can't match a feature filter; featureCoverage() says how
+// much of a scope that is, so the admin can tell a thin sample from a gap in
+// the data.
+
+import crypto from "node:crypto";
+import { sqlite } from "./storage";
+
+export interface RadiusFilter {
+  lat: number;
+  lng: number;
+  km: number;
+  /** What the centre is, for the report title: an address or a place name. */
+  label: string;
+}
+
+export interface ReportFilters {
+  radius?: RadiusFilter;
+  yearMin?: number;
+  yearMax?: number;
+  sqftMin?: number;
+  sqftMax?: number;
+  /** Garage stalls, at least. 3 = "triple garage or bigger". */
+  garageMin?: number;
+  /** Keys of FEATURES; a home must have every one. */
+  features?: string[];
+}
+
+// ---- The feature catalogue --------------------------------------------------
+
+const low = (col: string) => `lower(COALESCE(${col}, ''))`;
+const anyLike = (col: string, patterns: string[]) => `(${patterns.map((p) => `${low(col)} LIKE '${p}'`).join(" OR ")})`;
+/** One whole value of a comma-separated list: "finished" but not "unfinished" or "partially finished". */
+const hasValue = (col: string, value: string) =>
+  `(',' || replace(${low(col)}, ', ', ',') || ',') LIKE '%,${value},%'`;
+
+export interface FeatureDef {
+  key: string;
+  label: string;
+  /** The columns it reads; a sale with all of them empty has no data for it. */
+  columns: string[];
+  sql: string;
+}
+
+export const FEATURES: FeatureDef[] = [
+  {
+    key: "walkout",
+    label: "Walkout basement",
+    columns: ["basement"],
+    sql: anyLike("basement", ["%walk-out%", "%walkout%", "%walk out%"]),
+  },
+  {
+    key: "walkup",
+    label: "Walk-up basement",
+    columns: ["basement"],
+    sql: anyLike("basement", ["%walk-up%", "%walkup%", "%walk up%"]),
+  },
+  {
+    key: "finished_basement",
+    label: "Finished basement",
+    columns: ["basement", "basement_development"],
+    sql: `(${hasValue("basement", "finished")} OR ${hasValue("basement_development", "finished")} OR ${anyLike("basement_development", ["%fully finished%"])})`,
+  },
+  {
+    key: "suite",
+    label: "Basement suite",
+    columns: ["suite", "basement"],
+    sql: `((${low("suite")} NOT IN ('', 'none', 'no', 'n')) OR ${anyLike("basement", ["%suite%"])})`,
+  },
+  {
+    key: "backs_green",
+    label: "Backs onto park / green space",
+    columns: ["lot_features"],
+    sql: anyLike("lot_features", ["%backs on to%", "%backs onto%", "%green space%"]),
+  },
+  {
+    key: "cul_de_sac",
+    label: "Cul-de-sac",
+    columns: ["lot_features"],
+    sql: anyLike("lot_features", ["%cul-de-sac%", "%cul de sac%"]),
+  },
+  {
+    key: "corner_lot",
+    label: "Corner lot",
+    columns: ["lot_features"],
+    sql: anyLike("lot_features", ["%corner lot%"]),
+  },
+  {
+    key: "views",
+    label: "Views",
+    columns: ["lot_features"],
+    sql: anyLike("lot_features", ["%view%"]),
+  },
+  {
+    key: "bungalow",
+    label: "Bungalow",
+    columns: ["architectural_style"],
+    sql: anyLike("architectural_style", ["%bungalow%"]),
+  },
+  {
+    key: "two_storey",
+    label: "Two storey",
+    columns: ["architectural_style"],
+    sql: anyLike("architectural_style", ["%2 storey%", "%two storey%", "%2 story%"]),
+  },
+  {
+    key: "heated_garage",
+    label: "Heated garage",
+    columns: ["parking_features"],
+    sql: anyLike("parking_features", ["%heated garage%"]),
+  },
+  {
+    key: "rv_parking",
+    label: "RV parking",
+    columns: ["parking_features"],
+    sql: anyLike("parking_features", ["%rv %", "%rv/%", "%rv access%", "%rv parking%"]),
+  },
+];
+
+const FEATURE_BY_KEY = new Map(FEATURES.map((f) => [f.key, f]));
+
+/** "Triple Garage Attached" counts as three stalls when GarageSpaces is blank. */
+const GARAGE_WORDS: Array<[number, string[]]> = [
+  [4, ["%quad%"]],
+  [3, ["%triple%", "%quad%"]],
+  [2, ["%double%", "%triple%", "%quad%"]],
+  [1, ["%garage%"]],
+];
+
+function garageSql(min: number): string {
+  const words = GARAGE_WORDS.find(([n]) => n === Math.min(4, min))![1];
+  return `(COALESCE(garage_spaces, 0) >= ${min} OR ${anyLike("parking_features", words)})`;
+}
+
+export const GARAGE_LABEL: Record<number, string> = {
+  1: "Garage",
+  2: "Double garage or larger",
+  3: "Triple garage or larger",
+  4: "Four-car garage or larger",
+};
+
+// ---- Distance ---------------------------------------------------------------
+
+/** Great-circle distance in km. */
+export function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+// SQLite has no trig without the math extension; register our own. The
+// bounding box in front of it keeps the call to rows that could match.
+sqlite.function("report_distance_km", { deterministic: true }, (lat: unknown, lng: unknown, clat: unknown, clng: unknown) => {
+  if (typeof lat !== "number" || typeof lng !== "number" || typeof clat !== "number" || typeof clng !== "number") return null;
+  return distanceKm(lat, lng, clat, clng);
+});
+
+// ---- Validation -------------------------------------------------------------
+
+const num = (v: unknown): number | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = typeof v === "number" ? v : Number(String(v).replace(/[^0-9.\-]/g, ""));
+  return Number.isFinite(n) ? n : undefined;
+};
+
+/**
+ * Filters from a request: an object, or the JSON of one (a query string).
+ * Returns null for "no filters", and an error for anything out of range.
+ */
+export function parseFilters(raw: unknown): ReportFilters | null | { error: string } {
+  if (raw == null || raw === "") return null;
+  let o: any = raw;
+  if (typeof raw === "string") {
+    try {
+      o = JSON.parse(raw);
+    } catch {
+      return { error: "filters must be JSON" };
+    }
+  }
+  if (typeof o !== "object" || Array.isArray(o)) return { error: "filters must be an object" };
+
+  const f: ReportFilters = {};
+  if (o.radius != null) {
+    const lat = num(o.radius.lat);
+    const lng = num(o.radius.lng);
+    const km = num(o.radius.km);
+    if (lat == null || lng == null || lat < -90 || lat > 90 || lng < -180 || lng > 180) return { error: "radius needs a valid centre" };
+    if (km == null || km < 0.1 || km > 50) return { error: "radius must be between 0.1 and 50 km" };
+    const label = String(o.radius.label ?? "").trim().slice(0, 120);
+    f.radius = { lat: round(lat, 6), lng: round(lng, 6), km: round(km, 2), label: label || `${lat.toFixed(4)}, ${lng.toFixed(4)}` };
+  }
+  const thisYear = new Date().getUTCFullYear();
+  for (const k of ["yearMin", "yearMax"] as const) {
+    const v = num(o[k]);
+    if (v == null) continue;
+    if (v < 1850 || v > thisYear + 2) return { error: `${k === "yearMin" ? "Built from" : "Built to"} must be a year between 1850 and ${thisYear + 2}` };
+    f[k] = Math.round(v);
+  }
+  if (f.yearMin != null && f.yearMax != null && f.yearMin > f.yearMax) return { error: "Built from is after built to" };
+  for (const k of ["sqftMin", "sqftMax"] as const) {
+    const v = num(o[k]);
+    if (v == null || v === 0) continue;
+    if (v < 0 || v > 50_000) return { error: "square footage must be between 0 and 50,000" };
+    f[k] = Math.round(v);
+  }
+  if (f.sqftMin != null && f.sqftMax != null && f.sqftMin > f.sqftMax) return { error: "minimum sq ft is above the maximum" };
+  const g = num(o.garageMin);
+  if (g != null && g !== 0) {
+    if (!Number.isInteger(g) || g < 1 || g > 4) return { error: "garage must be 1 to 4 stalls" };
+    f.garageMin = g;
+  }
+  if (o.features != null) {
+    if (!Array.isArray(o.features)) return { error: "features must be a list" };
+    const keys = Array.from(new Set(o.features.map(String))) as string[];
+    const unknown = keys.find((k) => !FEATURE_BY_KEY.has(k));
+    if (unknown) return { error: `unknown feature: ${unknown}` };
+    // Catalogue order, so the same set always describes and hashes the same.
+    if (keys.length) f.features = FEATURES.map((d) => d.key).filter((k) => keys.includes(k));
+  }
+  return isEmpty(f) ? null : f;
+}
+
+function round(n: number, dp: number): number {
+  const m = 10 ** dp;
+  return Math.round(n * m) / m;
+}
+
+export function isEmpty(f: ReportFilters | null | undefined): boolean {
+  if (!f) return true;
+  return !f.radius && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length;
+}
+
+/** The same filters without the radius — for the city comparison line. */
+export function withoutRadius(f: ReportFilters | null | undefined): ReportFilters | undefined {
+  if (!f) return undefined;
+  const { radius: _r, ...rest } = f;
+  return isEmpty(rest) ? undefined : rest;
+}
+
+/**
+ * A short, stable key for a set of filters: same filters, same key, whatever
+ * order they were sent in. Keeps two differently-filtered reports on the same
+ * community from overwriting each other.
+ */
+export function filtersKey(f: ReportFilters | null | undefined): string {
+  if (isEmpty(f)) return "";
+  const canonical = JSON.stringify({
+    r: f!.radius ? [f!.radius.lat, f!.radius.lng, f!.radius.km] : null,
+    y: [f!.yearMin ?? null, f!.yearMax ?? null],
+    s: [f!.sqftMin ?? null, f!.sqftMax ?? null],
+    g: f!.garageMin ?? null,
+    x: f!.features ?? [],
+  });
+  return crypto.createHash("sha1").update(canonical).digest("hex").slice(0, 8);
+}
+
+// ---- Words ------------------------------------------------------------------
+
+const fmt = (n: number) => n.toLocaleString("en-CA");
+const kmText = (km: number) => `${Number.isInteger(km) ? km : km.toFixed(1).replace(/\.0$/, "")} km`;
+
+export function radiusTitle(r: RadiusFilter): string {
+  return `Within ${kmText(r.km)} of ${r.label}`;
+}
+
+/** The filters as short phrases, in reading order. The radius goes in the title instead. */
+export function describeFilters(f: ReportFilters | null | undefined, opts: { includeRadius?: boolean } = {}): string[] {
+  if (!f) return [];
+  const out: string[] = [];
+  if (opts.includeRadius && f.radius) out.push(radiusTitle(f.radius));
+  if (f.yearMin != null && f.yearMax != null) out.push(f.yearMin === f.yearMax ? `Built ${f.yearMin}` : `Built ${f.yearMin}–${f.yearMax}`);
+  else if (f.yearMin != null) out.push(`Built ${f.yearMin} or later`);
+  else if (f.yearMax != null) out.push(`Built ${f.yearMax} or earlier`);
+  if (f.sqftMin != null && f.sqftMax != null) out.push(`${fmt(f.sqftMin)}–${fmt(f.sqftMax)} sq ft`);
+  else if (f.sqftMin != null) out.push(`${fmt(f.sqftMin)}+ sq ft`);
+  else if (f.sqftMax != null) out.push(`Under ${fmt(f.sqftMax)} sq ft`);
+  if (f.garageMin != null) out.push(GARAGE_LABEL[f.garageMin] ?? `${f.garageMin}+ car garage`);
+  for (const k of f.features ?? []) out.push(FEATURE_BY_KEY.get(k)!.label);
+  return out;
+}
+
+// ---- SQL --------------------------------------------------------------------
+
+/**
+ * The WHERE fragment and its named parameters. Columns are unqualified and
+ * exist under the same names in mls_history and mls_listings.
+ */
+export function filterSql(f: ReportFilters | null | undefined): { sql: string; params: Record<string, unknown> } {
+  if (isEmpty(f)) return { sql: "", params: {} };
+  const parts: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (f!.radius) {
+    const { lat, lng, km } = f!.radius;
+    const dLat = km / 111.0;
+    const dLng = km / (111.32 * Math.max(0.01, Math.cos((lat * Math.PI) / 180)));
+    Object.assign(params, {
+      f_lat: lat,
+      f_lng: lng,
+      f_km: km,
+      f_latMin: lat - dLat,
+      f_latMax: lat + dLat,
+      f_lngMin: lng - dLng,
+      f_lngMax: lng + dLng,
+    });
+    parts.push(
+      `lat BETWEEN @f_latMin AND @f_latMax AND lng BETWEEN @f_lngMin AND @f_lngMax AND report_distance_km(lat, lng, @f_lat, @f_lng) <= @f_km`,
+    );
+  }
+  if (f!.yearMin != null) {
+    parts.push(`year_built >= @f_yearMin`);
+    params.f_yearMin = f!.yearMin;
+  }
+  if (f!.yearMax != null) {
+    parts.push(`year_built <= @f_yearMax`);
+    params.f_yearMax = f!.yearMax;
+  }
+  if (f!.sqftMin != null) {
+    parts.push(`sqft >= @f_sqftMin`);
+    params.f_sqftMin = f!.sqftMin;
+  }
+  if (f!.sqftMax != null) {
+    parts.push(`sqft <= @f_sqftMax`);
+    params.f_sqftMax = f!.sqftMax;
+  }
+  if (f!.garageMin != null) parts.push(garageSql(f!.garageMin));
+  for (const k of f!.features ?? []) parts.push(FEATURE_BY_KEY.get(k)!.sql);
+  return { sql: parts.map((p) => `(${p})`).join(" AND "), params };
+}
+
+/** SQL that is true when a row has any data at all for the feature filters in use. */
+export function featureDataSql(f: ReportFilters | null | undefined): string | null {
+  if (!f) return null;
+  const cols = new Set<string>();
+  if (f.garageMin != null) {
+    cols.add("garage_spaces");
+    cols.add("parking_features");
+  }
+  for (const k of f.features ?? []) for (const c of FEATURE_BY_KEY.get(k)!.columns) cols.add(c);
+  if (cols.size === 0) return null;
+  return `(${Array.from(cols).map((c) => `${c} IS NOT NULL`).join(" OR ")})`;
+}
