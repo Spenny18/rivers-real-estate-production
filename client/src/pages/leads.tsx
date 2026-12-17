@@ -26,7 +26,7 @@ import {
   CalendarPlus,
   ChevronRight,
   Inbox,
-  CheckCircle2,
+  Users,
   Send,
   Filter,
 } from "lucide-react";
@@ -47,6 +47,8 @@ export default function LeadsPage() {
   const qc = useQueryClient();
   const { data: leads = [], isLoading } = useQuery<Lead[]>({ queryKey: ["/api/leads"] });
   const { data: listings = [] } = useQuery<PublicListing[]>({ queryKey: ["/api/listings"] });
+  // Header numbers: everyone in the CRM, and enquiries new this week (server/lead-summary.ts).
+  const { data: summary } = useQuery<{ total: number; newThisWeek: number; tours: number }>({ queryKey: ["/api/leads/summary"] });
 
   const sorted = useMemo(
     () => [...leads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -77,9 +79,9 @@ export default function LeadsPage() {
     : null;
 
   const counts = {
-    new: leads.filter((l) => l.status === "new").length,
-    qualified: leads.filter((l) => l.status === "qualified").length,
-    tour: leads.filter((l) => l.status === "tour-booked").length,
+    total: summary?.total ?? 0,
+    new: summary?.newThisWeek ?? 0,
+    tour: summary?.tours ?? leads.filter((l) => l.status === "tour-booked").length,
   };
 
   const messagesQuery = useQuery<Message[]>({
@@ -94,6 +96,7 @@ export default function LeadsPage() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["/api/leads"] });
+      qc.invalidateQueries({ queryKey: ["/api/leads/summary"] });
     },
   });
 
@@ -130,8 +133,8 @@ export default function LeadsPage() {
         {/* Summary */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {[
-            { count: counts.new, label: "New enquiries", icon: Inbox },
-            { count: counts.qualified, label: "Qualified", icon: CheckCircle2 },
+            { count: counts.total, label: "Leads in CRM", icon: Users },
+            { count: counts.new, label: "New this week", icon: Inbox },
             { count: counts.tour, label: "Tours booked", icon: CalendarPlus },
           ].map((s) => {
             const Icon = s.icon;
