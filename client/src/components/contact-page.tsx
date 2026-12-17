@@ -4,10 +4,10 @@
 // done for them (deals, showings, alerts, reports) on the right. Below 1280px
 // the right column drops under the left one; on a phone all three stack.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { Activity, ArrowLeft, Loader2, Mail, Phone, Send } from "lucide-react";
+import { Activity, ArrowLeft, Loader2, Mail, MessageSquare, Phone, Send } from "lucide-react";
 import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
 import { WebActivityPanel } from "@/components/web-activity";
 import { EditContactForm } from "@/components/contact-forms";
@@ -17,6 +17,8 @@ import { ContactTagsEditor } from "@/components/tags";
 import { ContactPropertyAlerts } from "@/components/property-alerts";
 import { ContactEmailPreferences } from "@/components/email-preferences";
 import { ContactRecords } from "@/components/contact-records";
+import { MergeFieldPicker, insertAtCursor } from "@/components/merge-field-picker";
+import { TemplatePicker } from "@/components/template-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -68,6 +70,12 @@ export function ContactPage({ contactId, onBack }: { contactId: string; onBack: 
     queryKey: ["/api/admin/crm/email-status"],
   });
   const [composeOpen, setComposeOpen] = useState(false);
+  // Texts go out from the business line (Twilio), the same way the inbox sends them.
+  const { data: textStatus } = useQuery<{ canText: { ok: boolean; missing: string[] } }>({
+    queryKey: ["/api/admin/inbox/status"],
+  });
+  const textReady = !!textStatus?.canText.ok;
+  const [textOpen, setTextOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState("");
   const [emailBody, setEmailBody] = useState("");
@@ -155,11 +163,30 @@ export function ContactPage({ contactId, onBack }: { contactId: string; onBack: 
                   </a>
                 </Button>
               )}
+              {c.phone && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setComposeOpen(false);
+                    setTextOpen(true);
+                  }}
+                  disabled={!textReady}
+                  title={textReady ? undefined : "Texting isn't set up yet. It goes live with the business line (Twilio)."}
+                  className="rounded-sm text-[11px] font-display tracking-[0.14em]"
+                  data-testid="button-compose-text"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 mr-1.5" /> TEXT
+                </Button>
+              )}
               {c.email && (
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setComposeOpen(true)}
+                  onClick={() => {
+                    setTextOpen(false);
+                    setComposeOpen(true);
+                  }}
                   disabled={!emailStatus?.ok}
                   className="rounded-sm text-[11px] font-display tracking-[0.14em]"
                   data-testid="button-compose-email"
@@ -251,6 +278,20 @@ export function ContactPage({ contactId, onBack }: { contactId: string; onBack: 
             data-testid="contact-col-timeline"
           >
             <ContactNotesTasks contactId={c.fubId} />
+
+            {c.phone && textOpen && (
+              <ContactTextComposer
+                contactId={c.fubId}
+                phone={c.phone}
+                onClose={() => setTextOpen(false)}
+                onSent={() => {
+                  setTextOpen(false);
+                  qc.invalidateQueries({ queryKey: detailKey });
+                  qc.invalidateQueries({ queryKey: ["/api/admin/inbox/conversations"] });
+                  toast({ title: "Text sent", description: "It's in this contact's history and your inbox." });
+                }}
+              />
+            )}
 
             {/* Sends from Spencer's own mailbox, so a reply threads against it. */}
             {c.email && (composeOpen || (emailStatus && !emailStatus.ok)) && (
@@ -402,6 +443,111 @@ export function ContactPage({ contactId, onBack }: { contactId: string; onBack: 
           </aside>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Text the contact from the business line. Goes through the inbox's send
+ * route, so merge fields, STOP opt-outs and the history entry all behave
+ * exactly as they do when texting from the inbox.
+ */
+function ContactTextComposer({
+  contactId,
+  phone,
+  onClose,
+  onSent,
+}: {
+  contactId: string;
+  phone: string;
+  onClose: () => void;
+  onSent: () => void;
+}) {
+  const { toast } = useToast();
+  const [body, setBody] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number | null>(null);
+
+  const send = useMutation({
+    mutationFn: async () => {
+      await apiRequest("POST", `/api/admin/inbox/contact/${encodeURIComponent(contactId)}/reply`, {
+        channel: "text",
+        body,
+      });
+    },
+    onSuccess: () => {
+      setBody("");
+      onSent();
+    },
+    onError: (e) => toast({ title: "Text not sent", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+
+  const insert = (text: string) => {
+    const r = insertAtCursor(area.current, body, text, caret.current);
+    setBody(r.value);
+    caret.current = r.caret;
+    setTimeout(() => {
+      area.current?.focus();
+      area.current?.setSelectionRange(r.caret, r.caret);
+    }, 0);
+  };
+
+  const canSend = !!body.trim() && !send.isPending;
+  const parts = body.length > 160 ? Math.ceil(body.length / 153) : 1;
+
+  return (
+    <div className="rounded-sm border border-border p-3.5 space-y-2.5" data-testid="contact-text-composer">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="text-[12px] text-muted-foreground">
+          Text <span className="text-foreground">{phone}</span> from your business line
+        </div>
+        <div className="flex-1" />
+        <TemplatePicker kind="text" onPick={(t) => insert(t.body)} />
+        <MergeFieldPicker onPick={insert} />
+      </div>
+      <textarea
+        ref={area}
+        value={body}
+        onChange={(e) => {
+          setBody(e.target.value);
+          caret.current = e.target.selectionStart;
+        }}
+        onSelect={() => (caret.current = area.current?.selectionStart ?? null)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canSend) send.mutate();
+          if (e.key === "Escape") onClose();
+        }}
+        placeholder="Text message…"
+        rows={3}
+        autoFocus
+        data-testid="input-text-body"
+        className="w-full text-[14px] leading-relaxed rounded-sm border border-border bg-transparent p-3 resize-y"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          onClick={() => send.mutate()}
+          disabled={!canSend}
+          data-testid="button-send-text"
+          className="rounded-sm text-[11px] font-display tracking-[0.14em]"
+        >
+          {send.isPending ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin mr-2" /> SENDING…
+            </>
+          ) : (
+            <>
+              <Send className="h-3.5 w-3.5 mr-2" /> SEND TEXT
+            </>
+          )}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onClose} className="rounded-sm text-[11px]">
+          CANCEL
+        </Button>
+        <span className="text-[11.5px] text-muted-foreground">
+          {body.length} characters{parts > 1 ? `, sends as ${parts} texts` : ""}. ⌘+Enter to send.
+        </span>
+      </div>
     </div>
   );
 }
