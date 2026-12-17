@@ -58,6 +58,7 @@ import { ContactAutomations } from "@/components/contact-automations";
 import { NewShowingDialog } from "@/components/showings";
 import { NewDealDialog } from "@/components/new-deal-dialog";
 import { ContactCustomFields } from "@/components/contact-custom-fields";
+import { ContactAvatar } from "@/components/contact-avatar";
 
 // ---- Types (mirror server/inbox.ts) ------------------------------------------------
 
@@ -292,9 +293,12 @@ export default function AdminInboxPage() {
                       }`}
                       data-testid={`conversation-${c.contactFubId}`}
                     >
-                      <div className="h-9 w-9 shrink-0 rounded-full bg-secondary flex items-center justify-center text-[11px] font-medium">
-                        {initials(c.name, c.email)}
-                      </div>
+                      <ContactAvatar
+                        email={c.email}
+                        initials={initials(c.name, c.email)}
+                        className="h-9 w-9"
+                        fallbackClassName="bg-secondary text-[11px] font-medium"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
                           <span className={`text-[13.5px] truncate ${c.unread ? "font-semibold" : ""}`}>{c.name || c.email || c.phone}</span>
@@ -327,9 +331,12 @@ export default function AdminInboxPage() {
                       }`}
                       data-testid={`contact-${c.fubId}`}
                     >
-                      <div className="h-8 w-8 shrink-0 rounded-full border border-dashed border-border flex items-center justify-center text-[11px]">
-                        {initials(c.name, c.email)}
-                      </div>
+                      <ContactAvatar
+                        email={c.email}
+                        initials={initials(c.name, c.email)}
+                        className="h-8 w-8"
+                        fallbackClassName="bg-transparent border border-dashed border-border text-[11px]"
+                      />
                       <div className="min-w-0">
                         <div className="text-[13px] truncate">{c.name || c.email || c.phone}</div>
                         <div className="text-[11.5px] text-muted-foreground truncate">{[c.phone, c.email].filter(Boolean).join(" · ")}</div>

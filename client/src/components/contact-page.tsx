@@ -10,6 +10,7 @@ import { Link } from "wouter";
 import { Activity, ArrowLeft, Loader2, Mail, MessageSquare, Phone, Send } from "lucide-react";
 import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
 import { WebActivityPanel } from "@/components/web-activity";
+import { ContactAvatar } from "@/components/contact-avatar";
 import { EditContactForm } from "@/components/contact-forms";
 import { ContactNotesTasks, NoteActions } from "@/components/notes-tasks";
 import { CommunityReportSubsPanel } from "@/components/community-reports";
@@ -130,12 +131,12 @@ export function ContactPage({ contactId, onBack }: { contactId: string; onBack: 
             <ArrowLeft className="h-3.5 w-3.5" /> CRM
           </button>
           <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="h-11 w-11 shrink-0 rounded-full bg-secondary flex items-center justify-center font-serif text-[17px]"
-              aria-hidden
-            >
-              {initials(c?.name ?? null)}
-            </div>
+            <ContactAvatar
+              email={c?.email}
+              initials={initials(c?.name ?? null)}
+              className="h-11 w-11"
+              fallbackClassName="bg-secondary font-serif text-[17px]"
+            />
             <div className="min-w-0">
               <h1
                 className="font-serif text-2xl leading-tight truncate flex items-center gap-2.5"
