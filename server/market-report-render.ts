@@ -23,6 +23,7 @@
 
 import { annualMedians, CLASS_LABEL, currentPeriod, priceBands, series, shiftPeriod, type ClassFilter, type Scope } from "./market-stats";
 import type { ReportData } from "./report-pages";
+import { describeFilters, withoutRadius } from "./report-filters";
 
 export * from "./report-pages";
 
@@ -33,7 +34,11 @@ export function defaultReportPeriod(now = new Date()): string {
 
 export function buildReportData(scope: Scope, cls: ClassFilter, period = defaultReportPeriod()): ReportData {
   const cityName = scope.kind === "city" ? scope.name : scope.city ?? "Calgary";
-  const cityScope: Scope = { kind: "city", name: cityName };
+  // The city line compares like with like: a report on triple-garage homes
+  // built 2005–2015 sets them against the city's triple-garage homes built
+  // 2005–2015, not every detached sale.
+  const cityScope: Scope = { kind: "city", name: cityName, filters: withoutRadius(scope.filters) };
+  const filterLine = describeFilters(scope.filters).join(" · ");
   const endYear = Number(period.slice(0, 4));
   const at = new Date(Date.UTC(endYear, Number(period.slice(5)) - 1, 15));
   return {
@@ -42,6 +47,7 @@ export function buildReportData(scope: Scope, cls: ClassFilter, period = default
     period,
     title: scope.name,
     subtitle: CLASS_LABEL[cls],
+    filterLine: filterLine || null,
     cityName,
     months: series(scope, cls, 13, period),
     communityYears: annualMedians(scope, cls, 10, at),

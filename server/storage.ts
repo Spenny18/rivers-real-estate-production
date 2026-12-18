@@ -379,6 +379,13 @@ sqlite.exec(`
     baths REAL,
     sqft INTEGER,
     year_built INTEGER,
+    garage_spaces INTEGER,
+    parking_features TEXT,
+    basement TEXT,
+    basement_development TEXT,
+    lot_features TEXT,
+    architectural_style TEXT,
+    suite TEXT,
     status_changed_at TEXT,
     modified_at TEXT,
     synced_at TEXT NOT NULL
@@ -1562,6 +1569,36 @@ try {
   console.error("[migration] failed to add png3_path to market_reports:", err);
 }
 
+// Custom market reports filter sold history on garage, basement and lot
+// features, which the history sync didn't keep before; and a filtered report
+// or monthly-set entry records the filters it was made with.
+try {
+  const histCols = new Set((sqlite.prepare("PRAGMA table_info(mls_history)").all() as Array<{ name: string }>).map((c) => c.name));
+  for (const [name, type] of [
+    ["garage_spaces", "INTEGER"],
+    ["parking_features", "TEXT"],
+    ["basement", "TEXT"],
+    ["basement_development", "TEXT"],
+    ["lot_features", "TEXT"],
+    ["architectural_style", "TEXT"],
+    ["suite", "TEXT"],
+  ] as const) {
+    if (histCols.size > 0 && !histCols.has(name)) {
+      sqlite.exec(`ALTER TABLE mls_history ADD COLUMN ${name} ${type}`);
+      console.log(`[migration] added ${name} to mls_history`);
+    }
+  }
+  for (const table of ["market_reports", "market_report_presets"]) {
+    const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (cols.length > 0 && !cols.some((c) => c.name === "filters_json")) {
+      sqlite.exec(`ALTER TABLE ${table} ADD COLUMN filters_json TEXT`);
+      console.log(`[migration] added filters_json to ${table}`);
+    }
+  }
+} catch (err) {
+  console.error("[migration] failed to add custom-report columns:", err);
+}
+
 // The columns MLS search result cards and map pins actually render (see
 // ResultCard / map popup in client/src/pages/mls-search.tsx). "card" view
 // returns only these — the search page doesn't need descriptions, feature
@@ -2706,11 +2743,15 @@ export class DatabaseStorage implements IStorage {
         id, status, list_price, close_price, close_date, list_date, off_market_date,
         days_on_market, property_type, property_sub_type, city, postal_code,
         subdivision, district, full_address, lat, lng, beds, baths, sqft, year_built,
+        garage_spaces, parking_features, basement, basement_development, lot_features,
+        architectural_style, suite,
         status_changed_at, modified_at, synced_at
       ) VALUES (
         @id, @status, @listPrice, @closePrice, @closeDate, @listDate, @offMarketDate,
         @daysOnMarket, @propertyType, @propertySubType, @city, @postalCode,
         @subdivision, @district, @fullAddress, @lat, @lng, @beds, @baths, @sqft, @yearBuilt,
+        @garageSpaces, @parkingFeatures, @basement, @basementDevelopment, @lotFeatures,
+        @architecturalStyle, @suite,
         @statusChangedAt, @modifiedAt, @syncedAt
       )
       ON CONFLICT(id) DO UPDATE SET
@@ -2734,6 +2775,15 @@ export class DatabaseStorage implements IStorage {
         baths = excluded.baths,
         sqft = excluded.sqft,
         year_built = excluded.year_built,
+        -- A sync that didn't ask for a feature (or got a blank) keeps what
+        -- is already known, e.g. filled in from the listing row.
+        garage_spaces = COALESCE(excluded.garage_spaces, mls_history.garage_spaces),
+        parking_features = COALESCE(excluded.parking_features, mls_history.parking_features),
+        basement = COALESCE(excluded.basement, mls_history.basement),
+        basement_development = COALESCE(excluded.basement_development, mls_history.basement_development),
+        lot_features = COALESCE(excluded.lot_features, mls_history.lot_features),
+        architectural_style = COALESCE(excluded.architectural_style, mls_history.architectural_style),
+        suite = COALESCE(excluded.suite, mls_history.suite),
         status_changed_at = excluded.status_changed_at,
         modified_at = excluded.modified_at,
         synced_at = excluded.synced_at
@@ -2762,6 +2812,13 @@ export class DatabaseStorage implements IStorage {
           baths: r.baths ?? null,
           sqft: r.sqft ?? null,
           yearBuilt: r.yearBuilt ?? null,
+          garageSpaces: r.garageSpaces ?? null,
+          parkingFeatures: r.parkingFeatures ?? null,
+          basement: r.basement ?? null,
+          basementDevelopment: r.basementDevelopment ?? null,
+          lotFeatures: r.lotFeatures ?? null,
+          architecturalStyle: r.architecturalStyle ?? null,
+          suite: r.suite ?? null,
           statusChangedAt: r.statusChangedAt ?? null,
           modifiedAt: r.modifiedAt ?? null,
           syncedAt: r.syncedAt,
@@ -2772,23 +2829,44 @@ export class DatabaseStorage implements IStorage {
     return rows.length;
   }
 
+  /**
+   * Copy garage, basement and lot features onto history rows that lack them
+   * from the listing row of the same ListingId — every sale we watched while
+   * it was active. Sales older than our own listing sync get theirs from a
+   * history backfill instead. Returns how many rows gained something.
+   */
+  fillHistoryFeaturesFromListings(): number {
+    const cols = ["garage_spaces", "parking_features", "basement", "basement_development", "lot_features", "architectural_style", "suite"];
+    const set = cols.map((c) => `${c} = COALESCE(mls_history.${c}, l.${c})`).join(", ");
+    const missing = cols.map((c) => `mls_history.${c} IS NULL`).join(" OR ");
+    const has = cols.map((c) => `l.${c} IS NOT NULL`).join(" OR ");
+    const r = sqlite
+      .prepare(
+        `UPDATE mls_history SET ${set}
+           FROM (SELECT id, ${cols.join(", ")} FROM mls_listings) AS l
+          WHERE l.id = mls_history.id AND (${missing}) AND (${has})`,
+      )
+      .run();
+    return r.changes;
+  }
+
   // ---- Community market reports ---------------------------------------------
 
-  listReportPresets(): Array<{ id: number; kind: string; name: string; city: string | null; cls: string; createdAt: string }> {
+  listReportPresets(): Array<{ id: number; kind: string; name: string; city: string | null; cls: string; filtersJson: string | null; createdAt: string }> {
     return (
       sqlite
-        .prepare(`SELECT id, kind, name, city, cls, created_at AS createdAt FROM market_report_presets ORDER BY name, cls`)
+        .prepare(`SELECT id, kind, name, city, cls, filters_json AS filtersJson, created_at AS createdAt FROM market_report_presets ORDER BY name, cls`)
         .all() as any[]
     );
   }
 
-  addReportPreset(p: { kind: string; name: string; city: string | null; cls: string }): number {
+  addReportPreset(p: { kind: string; name: string; city: string | null; cls: string; filtersJson?: string | null }): number {
     const r = sqlite
       .prepare(
-        `INSERT INTO market_report_presets (kind, name, city, cls, created_at) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO market_report_presets (kind, name, city, cls, filters_json, created_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(kind, name, city, cls) DO NOTHING`,
       )
-      .run(p.kind, p.name, p.city, p.cls, new Date().toISOString());
+      .run(p.kind, p.name, p.city, p.cls, p.filtersJson ?? null, new Date().toISOString());
     return Number(r.lastInsertRowid ?? 0);
   }
 
@@ -2809,17 +2887,18 @@ export class DatabaseStorage implements IStorage {
     png2Path: string;
     png3Path: string | null;
     statsJson: string;
+    filtersJson?: string | null;
   }): number {
     sqlite
       .prepare(
-        `INSERT INTO market_reports (period, kind, name, city, cls, title, subtitle, pdf_path, png1_path, png2_path, png3_path, stats_json, generated_at)
-         VALUES (@period, @kind, @name, @city, @cls, @title, @subtitle, @pdfPath, @png1Path, @png2Path, @png3Path, @statsJson, @generatedAt)
+        `INSERT INTO market_reports (period, kind, name, city, cls, title, subtitle, pdf_path, png1_path, png2_path, png3_path, stats_json, filters_json, generated_at)
+         VALUES (@period, @kind, @name, @city, @cls, @title, @subtitle, @pdfPath, @png1Path, @png2Path, @png3Path, @statsJson, @filtersJson, @generatedAt)
          ON CONFLICT(period, kind, name, city, cls) DO UPDATE SET
-           title = excluded.title, subtitle = excluded.subtitle,
+           title = excluded.title, subtitle = excluded.subtitle, filters_json = excluded.filters_json,
            pdf_path = excluded.pdf_path, png1_path = excluded.png1_path, png2_path = excluded.png2_path, png3_path = excluded.png3_path,
            stats_json = excluded.stats_json, generated_at = excluded.generated_at`,
       )
-      .run({ ...r, generatedAt: new Date().toISOString() });
+      .run({ ...r, filtersJson: r.filtersJson ?? null, generatedAt: new Date().toISOString() });
     const row = sqlite
       .prepare(`SELECT id FROM market_reports WHERE period = ? AND kind = ? AND name = ? AND city IS ? AND cls = ?`)
       .get(r.period, r.kind, r.name, r.city, r.cls) as { id: number };
@@ -2828,7 +2907,7 @@ export class DatabaseStorage implements IStorage {
 
   listMarketReports(period?: string): Array<Record<string, any>> {
     const sql = `SELECT id, period, kind, name, city, cls, title, subtitle, pdf_path AS pdfPath, png1_path AS png1Path,
-                        png2_path AS png2Path, png3_path AS png3Path, generated_at AS generatedAt
+                        png2_path AS png2Path, png3_path AS png3Path, filters_json AS filtersJson, generated_at AS generatedAt
                    FROM market_reports ${period ? "WHERE period = ?" : ""}
                   ORDER BY period DESC, name, cls`;
     return (period ? sqlite.prepare(sql).all(period) : sqlite.prepare(sql).all()) as any[];
@@ -2838,7 +2917,7 @@ export class DatabaseStorage implements IStorage {
     return sqlite
       .prepare(
         `SELECT id, period, kind, name, city, cls, title, subtitle, pdf_path AS pdfPath, png1_path AS png1Path,
-                png2_path AS png2Path, png3_path AS png3Path, stats_json AS statsJson, generated_at AS generatedAt
+                png2_path AS png2Path, png3_path AS png3Path, stats_json AS statsJson, filters_json AS filtersJson, generated_at AS generatedAt
            FROM market_reports WHERE id = ?`,
       )
       .get(id) as any;

@@ -18,9 +18,10 @@ import { CITYWIDE, periodLabel } from "./market-report";
 import { buildReportData, defaultReportPeriod } from "./market-report-render";
 import { renderReportToFiles } from "./render-host";
 import { ensureNeighbourhoodReports } from "./neighbourhood-reports";
+import { filtersKey, parseFilters, radiusTitle, type ReportFilters } from "./report-filters";
 
 export type ScopeKind = Scope["kind"];
-export const SCOPE_KINDS: readonly ScopeKind[] = ["city", "subdivision", "district"];
+export const SCOPE_KINDS: readonly ScopeKind[] = ["city", "subdivision", "district", "radius"];
 
 export interface ReportRequest {
   kind: ScopeKind;
@@ -28,19 +29,56 @@ export interface ReportRequest {
   city?: string | null;
   cls: ClassFilter;
   period?: string;
+  /** Custom filters (report-filters.ts); absent for a standard report. */
+  filters?: ReportFilters | null;
 }
 
 export function parseReportRequest(q: Record<string, unknown>): ReportRequest | { error: string } {
   const kind = String(q.kind ?? "subdivision");
-  const name = String(q.name ?? "").trim();
+  let name = String(q.name ?? "").trim();
   const cls = String(q.cls ?? "all");
-  const city = q.city ? String(q.city).trim() : null;
+  let city = q.city ? String(q.city).trim() : null;
   const period = q.period ? String(q.period) : undefined;
-  if (!(SCOPE_KINDS as readonly string[]).includes(kind)) return { error: "kind must be city, subdivision or district" };
+  if (!(SCOPE_KINDS as readonly string[]).includes(kind)) return { error: "kind must be city, subdivision, district or radius" };
+  const filters = parseFilters(q.filters);
+  if (filters && "error" in filters) return { error: filters.error };
+  if (kind === "radius") {
+    if (!filters?.radius) return { error: "pick a centre point and a radius" };
+    // The title is the circle, so the same circle always files under the same name.
+    name = radiusTitle(filters.radius);
+    city = city || "Calgary";
+  }
   if (!name) return { error: "name is required" };
+  if (kind !== "radius" && filters?.radius) return { error: "a radius report needs kind=radius" };
   if (cls !== "all" && !(PROPERTY_CLASSES as readonly string[]).includes(cls)) return { error: "unknown property class" };
   if (period && !isValidPeriod(period)) return { error: "period must be YYYY-MM" };
-  return { kind: kind as ScopeKind, name, city, cls: cls as ClassFilter, period };
+  return { kind: kind as ScopeKind, name, city, cls: cls as ClassFilter, period, filters: filters ?? null };
+}
+
+export function scopeFor(req: ReportRequest): Scope {
+  return { kind: req.kind, name: req.name, city: req.city ?? undefined, filters: req.filters ?? undefined };
+}
+
+/**
+ * The name a report or preset is filed under. market_reports and the presets
+ * table are UNIQUE on (…, kind, name, city, cls), and SQLite can't change a
+ * table constraint in place, so differently-filtered reports on the same
+ * community are kept apart by a filters key on the stored name
+ * ("Aspen Woods#1a2b3c4d"). toStored and listPresets strip it again.
+ */
+export function storedName(req: { name: string; filters?: ReportFilters | null }): string {
+  const key = filtersKey(req.filters);
+  return key ? `${req.name}#${key}` : req.name;
+}
+
+export function displayName(stored: string): string {
+  return stored.replace(/#[0-9a-f]{8}$/, "");
+}
+
+function parseStoredFilters(json: unknown): ReportFilters | null {
+  if (!json) return null;
+  const f = parseFilters(String(json));
+  return f && !("error" in f) ? f : null;
 }
 
 function slug(s: string): string {
@@ -64,6 +102,7 @@ export interface StoredReport {
   png2Url: string;
   /** Null for reports generated before the price-band page existed. */
   png3Url: string | null;
+  filters: ReportFilters | null;
   generatedAt: string;
 }
 
@@ -76,7 +115,7 @@ export function toStored(row: Record<string, any>): StoredReport {
     id: row.id,
     period: row.period,
     kind: row.kind,
-    name: row.name,
+    name: displayName(row.name),
     city: row.city ?? null,
     cls: row.cls,
     title: row.title,
@@ -85,6 +124,7 @@ export function toStored(row: Record<string, any>): StoredReport {
     png1Url: `/uploads/${row.png1Path}${v}`,
     png2Url: `/uploads/${row.png2Path}${v}`,
     png3Url: row.png3Path ? `/uploads/${row.png3Path}${v}` : null,
+    filters: parseStoredFilters(row.filtersJson),
     generatedAt: row.generatedAt,
   };
 }
@@ -92,11 +132,12 @@ export function toStored(row: Record<string, any>): StoredReport {
 /** Render one report and keep it. Overwrites an existing one for the same key. */
 export async function generateReport(req: ReportRequest): Promise<StoredReport> {
   const period = req.period ?? defaultReportPeriod();
-  const scope: Scope = { kind: req.kind, name: req.name, city: req.city ?? undefined };
+  const scope = scopeFor(req);
   const data = buildReportData(scope, req.cls, period);
 
   const dir = ensureUploadsDir(path.join("reports", period));
-  const base = `${slug(req.name)}-${req.cls}`;
+  const key = filtersKey(req.filters);
+  const base = `${slug(req.name).slice(0, 60)}-${req.cls}${key ? `-${key}` : ""}`;
   const pdfPath = path.join("reports", period, `${base}.pdf`);
   const png1Path = path.join("reports", period, `${base}-1.png`);
   const png2Path = path.join("reports", period, `${base}-2.png`);
@@ -111,9 +152,10 @@ export async function generateReport(req: ReportRequest): Promise<StoredReport> 
   const id = storage.upsertMarketReport({
     period,
     kind: req.kind,
-    name: req.name,
+    name: storedName(req),
     city: req.city ?? null,
     cls: req.cls,
+    filtersJson: req.filters ? JSON.stringify(req.filters) : null,
     title: data.title,
     subtitle: data.subtitle,
     pdfPath,
@@ -123,6 +165,40 @@ export async function generateReport(req: ReportRequest): Promise<StoredReport> 
     statsJson: JSON.stringify(data),
   });
   return toStored(storage.getMarketReport(id)!);
+}
+
+// ---- The monthly set --------------------------------------------------------------
+
+export interface Preset {
+  id: number;
+  kind: ScopeKind;
+  name: string;
+  city: string | null;
+  cls: ClassFilter;
+  filters: ReportFilters | null;
+  createdAt: string;
+}
+
+export function listPresets(): Preset[] {
+  return storage.listReportPresets().map((p) => ({
+    id: p.id,
+    kind: p.kind as ScopeKind,
+    name: displayName(p.name),
+    city: p.city,
+    cls: p.cls as ClassFilter,
+    filters: parseStoredFilters(p.filtersJson),
+    createdAt: p.createdAt,
+  }));
+}
+
+export function addPreset(req: ReportRequest): number {
+  return storage.addReportPreset({
+    kind: req.kind,
+    name: storedName(req),
+    city: req.city ?? null,
+    cls: req.cls,
+    filtersJson: req.filters ? JSON.stringify(req.filters) : null,
+  });
 }
 
 // ---- Generate the monthly set -----------------------------------------------------
@@ -159,11 +235,11 @@ export function getBatchProgress(): BatchProgress {
  */
 export async function generateAllPresets(period: string, onlyMissing = false): Promise<BatchProgress> {
   if (batch.running) return getBatchProgress();
-  const presets = storage.listReportPresets();
+  const presets = listPresets();
   const existing = new Set(
     storage.listMarketReports(period).map((r) => `${r.kind}|${r.name}|${r.city ?? ""}|${r.cls}`),
   );
-  const todo = onlyMissing ? presets.filter((p) => !existing.has(`${p.kind}|${p.name}|${p.city ?? ""}|${p.cls}`)) : presets;
+  const todo = onlyMissing ? presets.filter((p) => !existing.has(`${p.kind}|${storedName(p)}|${p.city ?? ""}|${p.cls}`)) : presets;
 
   Object.assign(batch, {
     running: true,
@@ -179,7 +255,7 @@ export async function generateAllPresets(period: string, onlyMissing = false): P
     for (const p of todo) {
       batch.current = `${p.name} · ${p.cls}`;
       try {
-        await generateReport({ kind: p.kind as ScopeKind, name: p.name, city: p.city, cls: p.cls as ClassFilter, period });
+        await generateReport({ kind: p.kind as ScopeKind, name: p.name, city: p.city, cls: p.cls as ClassFilter, period, filters: p.filters });
       } catch (e: any) {
         batch.errors.push(`${p.name} ${p.cls}: ${String(e?.message ?? e).slice(0, 200)}`);
       }
