@@ -11,7 +11,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "custom-reports-"));
 process.env.DB_PATH = path.join(dir, "test.db");
 
 const { storage, sqlite } = await import("../server/storage");
-const { monthStats, matchSummary, currentPeriod, shiftPeriod, annualMedians } = await import("../server/market-stats");
+const { monthStats, matchSummary, matchedHomes, currentPeriod, shiftPeriod, annualMedians } = await import("../server/market-stats");
 const { parseFilters, filtersKey, describeFilters, distanceKm, filterSql } = await import("../server/report-filters");
 const { parseReportRequest, storedName, displayName, addPreset, listPresets } = await import("../server/market-report-store");
 const { normalizeHistoryRow } = await import("../server/rets-history-sync");
@@ -48,6 +48,9 @@ function sale(o: Record<string, any>) {
     parkingFeatures: o.parking ?? null,
     basement: o.basement ?? null,
     basementDevelopment: o.dev ?? null,
+    beds: o.beds ?? null,
+    baths: o.baths ?? null,
+    lotSqft: o.lotSqft ?? null,
     syncedAt: new Date().toISOString(),
   } as any;
 }
@@ -260,4 +263,69 @@ test("a plain-words reading becomes a draft of the form", () => {
   // The backwards years are dropped and reported; size and garage survive.
   assert.deepEqual(community.filters, { sqftMin: 2500, sqftMax: 3500, garageMin: 3 });
   assert.ok(community.unapplied.some((u) => /after/.test(u)));
+});
+
+// ---- Several communities, more filters, and the list of homes ----------------
+
+const FAR = { lat: 51.12, lng: -114.3 };
+test("several communities report together, and the AI's list of them is applied", () => {
+  storage.upsertMlsHistory([
+    sale({ price: 1_800_000, subdivision: "West Springs", city: "Okotoks", ...FAR, beds: 5, baths: 3.5, lotSqft: 6500 }),
+    sale({ price: 1_200_000, subdivision: "West Springs", city: "Okotoks", ...FAR, beds: 3, baths: 2.5, lotSqft: 4200 }),
+    sale({ price: 2_100_000, subdivision: "Springbank Hill", city: "Okotoks", ...FAR, beds: 4, baths: 3, lotSqft: 7000 }),
+    sale({ price: 950_000, subdivision: "Cougar Ridge", city: "Okotoks", ...FAR, beds: 4, baths: 3, lotSqft: 5000 }),
+  ]);
+  const both = { kind: "communities" as const, name: "Upper West Side", city: "Okotoks", filters: { communities: ["West Springs", "SPRINGBANK HILL"] } };
+  assert.equal(monthStats(both, "detached", lastMonth).sales, 3);
+  const pricey = { ...both, filters: { ...both.filters, priceMin: 1_500_000, bedsMin: 4, bathsMin: 3, lotSqftMin: 6000 } };
+  assert.equal(monthStats(pricey, "detached", lastMonth).sales, 2);
+  // No list, no homes: a communities scope never falls back to the whole city.
+  assert.equal(monthStats({ kind: "communities", name: "x", city: "Okotoks" }, "detached", lastMonth).sales, 0);
+
+  const req = parseReportRequest({ kind: "communities", name: "", cls: "detached", filters: JSON.stringify({ communities: ["West Springs", "Springbank Hill"] }) });
+  assert.ok(!("error" in req));
+  if (!("error" in req)) assert.equal(req.name, "Springbank Hill & West Springs");
+  assert.ok("error" in parseReportRequest({ kind: "subdivision", name: "West Springs", cls: "detached", filters: JSON.stringify({ communities: ["A", "B"] }) }));
+
+  const d = draftFromReading({
+    propertyClass: "detached",
+    area: { type: "communities", place: null, places: ["West Springs", "Springbank Hill", "Nowhere Estates"], label: "Upper West Side", km: null },
+    priceMin: null, priceMax: 2_000_000, bedsMin: 4, bathsMin: null, lotSqftMin: null, lotSqftMax: null,
+    yearMin: 2020, yearMax: null, sqftMin: null, sqftMax: null, garageMin: 3, features: ["two_storey"], unapplied: [],
+  });
+  assert.equal(d.kind, "communities");
+  assert.equal(d.name, "Upper West Side");
+  assert.equal(d.city, "Okotoks");
+  assert.deepEqual(d.filters?.communities, ["Springbank Hill", "West Springs"]);
+  assert.equal(d.filters?.priceMax, 2_000_000);
+  assert.equal(d.filters?.bedsMin, 4);
+  assert.ok(d.unapplied.some((u) => /Nowhere Estates/.test(u)));
+  assert.deepEqual(describeFilters(pricey.filters), ["Listed $1.5M+", "4+ beds", "3+ baths", "Lot 6,000+ sq ft"]);
+});
+
+test("the list of homes can be checked one by one, and a home left out stops counting", () => {
+  const scope = { kind: "communities" as const, name: "Upper West Side", city: "Okotoks", filters: { communities: ["West Springs", "Springbank Hill"] } };
+  const { homes } = matchedHomes(scope, "detached");
+  assert.equal(homes.length, 3);
+  assert.ok(homes.every((h) => h.status === "sold" && !h.excluded));
+  const drop = homes.find((h) => h.soldPrice === 2_100_000)!;
+  assert.equal(drop.community, "Springbank Hill");
+  assert.equal(drop.lotSqft, 7000);
+
+  const kept = { ...scope, filters: { ...scope.filters, excludeIds: [drop.id] } };
+  assert.equal(monthStats(kept, "detached", lastMonth).sales, 2);
+  // Still listed, marked, so it can be put back.
+  const again = matchedHomes(kept, "detached").homes;
+  assert.equal(again.length, 3);
+  assert.equal(again.find((h) => h.id === drop.id)?.excluded, true);
+  assert.deepEqual(describeFilters(kept.filters), []);
+  assert.notEqual(filtersKey(kept.filters), filtersKey(scope.filters));
+  assert.ok("error" in (parseFilters({ excludeIds: ["bad id; DROP"] }) as any));
+});
+
+test("lot size comes from square feet, or acres when that's all the feed gives", () => {
+  const sq = normalizeHistoryRow({ ListingId: "L1", StandardStatus: "Closed", LotSizeSquareFeet: "5,500" } as any);
+  const ac = normalizeHistoryRow({ ListingId: "L2", StandardStatus: "Closed", LotSizeAcres: "0.25" } as any);
+  assert.equal(ac?.lotSqft, 10_890);
+  assert.equal(sq?.lotSqft, 5500);
 });

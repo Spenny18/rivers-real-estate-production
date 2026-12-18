@@ -29,6 +29,15 @@ export interface RadiusFilter {
 
 export interface ReportFilters {
   radius?: RadiusFilter;
+  /** Community names exactly as the feed spells them; a home in any of them counts. */
+  communities?: string[];
+  /** List price, so active and sold homes are measured the same way. */
+  priceMin?: number;
+  priceMax?: number;
+  bedsMin?: number;
+  bathsMin?: number;
+  lotSqftMin?: number;
+  lotSqftMax?: number;
   yearMin?: number;
   yearMax?: number;
   sqftMin?: number;
@@ -37,6 +46,8 @@ export interface ReportFilters {
   garageMin?: number;
   /** Keys of FEATURES; a home must have every one. */
   features?: string[];
+  /** Homes taken out by hand from the list of matches (MLS® listing ids). */
+  excludeIds?: string[];
 }
 
 // ---- The feature catalogue --------------------------------------------------
@@ -210,6 +221,20 @@ export function parseFilters(raw: unknown): ReportFilters | null | { error: stri
     const label = String(o.radius.label ?? "").trim().slice(0, 120);
     f.radius = { lat: round(lat, 6), lng: round(lng, 6), km: round(km, 2), label: label || `${lat.toFixed(4)}, ${lng.toFixed(4)}` };
   }
+  if (o.communities != null) {
+    if (!Array.isArray(o.communities)) return { error: "communities must be a list" };
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const c of o.communities) {
+      const name = String(c ?? "").trim().slice(0, 80);
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        list.push(name);
+      }
+    }
+    if (list.length > 40) return { error: "pick at most 40 communities" };
+    if (list.length) f.communities = list.sort((a, b) => a.localeCompare(b));
+  }
   const thisYear = new Date().getUTCFullYear();
   for (const k of ["yearMin", "yearMax"] as const) {
     const v = num(o[k]);
@@ -225,6 +250,28 @@ export function parseFilters(raw: unknown): ReportFilters | null | { error: stri
     f[k] = Math.round(v);
   }
   if (f.sqftMin != null && f.sqftMax != null && f.sqftMin > f.sqftMax) return { error: "minimum sq ft is above the maximum" };
+  for (const [lo, hi, max, what] of [
+    ["priceMin", "priceMax", 100_000_000, "price"],
+    ["lotSqftMin", "lotSqftMax", 50_000_000, "lot size"],
+  ] as const) {
+    for (const k of [lo, hi]) {
+      const v = num(o[k]);
+      if (v == null || v === 0) continue;
+      if (v < 0 || v > max) return { error: `${what} must be between 0 and ${max.toLocaleString("en-CA")}` };
+      f[k] = Math.round(v);
+    }
+    if (f[lo] != null && f[hi] != null && f[lo]! > f[hi]!) return { error: `minimum ${what} is above the maximum` };
+  }
+  const beds = num(o.bedsMin);
+  if (beds != null && beds !== 0) {
+    if (!Number.isInteger(beds) || beds < 1 || beds > 10) return { error: "bedrooms must be 1 to 10" };
+    f.bedsMin = beds;
+  }
+  const baths = num(o.bathsMin);
+  if (baths != null && baths !== 0) {
+    if (baths < 1 || baths > 10 || (baths * 2) % 1 !== 0) return { error: "bathrooms must be 1 to 10, in halves" };
+    f.bathsMin = baths;
+  }
   const g = num(o.garageMin);
   if (g != null && g !== 0) {
     if (!Number.isInteger(g) || g < 1 || g > 4) return { error: "garage must be 1 to 4 stalls" };
@@ -238,6 +285,13 @@ export function parseFilters(raw: unknown): ReportFilters | null | { error: stri
     // Catalogue order, so the same set always describes and hashes the same.
     if (keys.length) f.features = FEATURES.map((d) => d.key).filter((k) => keys.includes(k));
   }
+  if (o.excludeIds != null) {
+    if (!Array.isArray(o.excludeIds)) return { error: "excludeIds must be a list" };
+    const ids = Array.from(new Set(o.excludeIds.map((x: unknown) => String(x).trim()).filter(Boolean))) as string[];
+    if (ids.length > 500) return { error: "at most 500 homes can be left out" };
+    if (ids.some((id) => !/^[A-Za-z0-9_-]{1,24}$/.test(id))) return { error: "excludeIds holds an invalid listing id" };
+    if (ids.length) f.excludeIds = ids.sort();
+  }
   return isEmpty(f) ? null : f;
 }
 
@@ -248,13 +302,13 @@ function round(n: number, dp: number): number {
 
 export function isEmpty(f: ReportFilters | null | undefined): boolean {
   if (!f) return true;
-  return !f.radius && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length;
+  return !f.radius && !f.communities?.length && f.priceMin == null && f.priceMax == null && f.bedsMin == null && f.bathsMin == null && f.lotSqftMin == null && f.lotSqftMax == null && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length && !f.excludeIds?.length;
 }
 
-/** The same filters without the radius — for the city comparison line. */
-export function withoutRadius(f: ReportFilters | null | undefined): ReportFilters | undefined {
+/** The same filters without the place (circle or communities) — for the city comparison line. */
+export function withoutPlace(f: ReportFilters | null | undefined): ReportFilters | undefined {
   if (!f) return undefined;
-  const { radius: _r, ...rest } = f;
+  const { radius: _r, communities: _c, ...rest } = f;
   return isEmpty(rest) ? undefined : rest;
 }
 
@@ -267,6 +321,13 @@ export function filtersKey(f: ReportFilters | null | undefined): string {
   if (isEmpty(f)) return "";
   const canonical = JSON.stringify({
     r: f!.radius ? [f!.radius.lat, f!.radius.lng, f!.radius.km] : null,
+    // New keys only when set, so reports saved before them keep their key.
+    ...(f!.communities?.length ? { c: f!.communities.map((c) => c.toLowerCase()) } : {}),
+    ...(f!.priceMin != null || f!.priceMax != null ? { p: [f!.priceMin ?? null, f!.priceMax ?? null] } : {}),
+    ...(f!.bedsMin != null ? { b: f!.bedsMin } : {}),
+    ...(f!.bathsMin != null ? { ba: f!.bathsMin } : {}),
+    ...(f!.excludeIds?.length ? { e: f!.excludeIds } : {}),
+    ...(f!.lotSqftMin != null || f!.lotSqftMax != null ? { l: [f!.lotSqftMin ?? null, f!.lotSqftMax ?? null] } : {}),
     y: [f!.yearMin ?? null, f!.yearMax ?? null],
     s: [f!.sqftMin ?? null, f!.sqftMax ?? null],
     g: f!.garageMin ?? null,
@@ -284,17 +345,40 @@ export function radiusTitle(r: RadiusFilter): string {
   return `Within ${kmText(r.km)} of ${r.label}`;
 }
 
+/** "West Springs, Aspen Woods & Springbank Hill" — the title of a several-community report. */
+export function communitiesTitle(list: string[]): string {
+  const names = list.map(titleCase);
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length > 4) return `${names.slice(0, 3).join(", ")} & ${names.length - 3} more`;
+  return `${names.slice(0, -1).join(", ")} & ${names[names.length - 1]}`;
+}
+
+function titleCase(s: string): string {
+  return s === s.toUpperCase() ? s.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()) : s;
+}
+
+const money = (n: number) => (n >= 1_000_000 ? `$${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 2).replace(/0$/, "")}M` : `$${Math.round(n / 1000)}K`);
+
 /** The filters as short phrases, in reading order. The radius goes in the title instead. */
 export function describeFilters(f: ReportFilters | null | undefined, opts: { includeRadius?: boolean } = {}): string[] {
   if (!f) return [];
   const out: string[] = [];
   if (opts.includeRadius && f.radius) out.push(radiusTitle(f.radius));
+  if (opts.includeRadius && f.communities?.length) out.push(communitiesTitle(f.communities));
+  if (f.priceMin != null && f.priceMax != null) out.push(`Listed ${money(f.priceMin)}–${money(f.priceMax)}`);
+  else if (f.priceMin != null) out.push(`Listed ${money(f.priceMin)}+`);
+  else if (f.priceMax != null) out.push(`Listed under ${money(f.priceMax)}`);
+  if (f.bedsMin != null) out.push(`${f.bedsMin}+ beds`);
+  if (f.bathsMin != null) out.push(`${f.bathsMin}+ baths`);
   if (f.yearMin != null && f.yearMax != null) out.push(f.yearMin === f.yearMax ? `Built ${f.yearMin}` : `Built ${f.yearMin}–${f.yearMax}`);
   else if (f.yearMin != null) out.push(`Built ${f.yearMin} or later`);
   else if (f.yearMax != null) out.push(`Built ${f.yearMax} or earlier`);
   if (f.sqftMin != null && f.sqftMax != null) out.push(`${fmt(f.sqftMin)}–${fmt(f.sqftMax)} sq ft`);
   else if (f.sqftMin != null) out.push(`${fmt(f.sqftMin)}+ sq ft`);
   else if (f.sqftMax != null) out.push(`Under ${fmt(f.sqftMax)} sq ft`);
+  if (f.lotSqftMin != null && f.lotSqftMax != null) out.push(`Lot ${fmt(f.lotSqftMin)}–${fmt(f.lotSqftMax)} sq ft`);
+  else if (f.lotSqftMin != null) out.push(`Lot ${fmt(f.lotSqftMin)}+ sq ft`);
+  else if (f.lotSqftMax != null) out.push(`Lot under ${fmt(f.lotSqftMax)} sq ft`);
   if (f.garageMin != null) out.push(GARAGE_LABEL[f.garageMin] ?? `${f.garageMin}+ car garage`);
   for (const k of f.features ?? []) out.push(FEATURE_BY_KEY.get(k)!.label);
   return out;
@@ -327,6 +411,24 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
       `lat BETWEEN @f_latMin AND @f_latMax AND lng BETWEEN @f_lngMin AND @f_lngMax AND report_distance_km(lat, lng, @f_lat, @f_lng) <= @f_km`,
     );
   }
+  if (f!.communities?.length) {
+    const names = f!.communities.map((c, i) => {
+      params[`f_c${i}`] = c.toLowerCase();
+      return `@f_c${i}`;
+    });
+    parts.push(`lower(subdivision) IN (${names.join(", ")})`);
+  }
+  const range = (col: string, key: string, op: ">=" | "<=", v: number | undefined) => {
+    if (v == null) return;
+    parts.push(`${col} ${op} @f_${key}`);
+    params[`f_${key}`] = v;
+  };
+  range("list_price", "priceMin", ">=", f!.priceMin);
+  range("list_price", "priceMax", "<=", f!.priceMax);
+  range("beds", "bedsMin", ">=", f!.bedsMin);
+  range("baths", "bathsMin", ">=", f!.bathsMin);
+  range("lot_sqft", "lotSqftMin", ">=", f!.lotSqftMin);
+  range("lot_sqft", "lotSqftMax", "<=", f!.lotSqftMax);
   if (f!.yearMin != null) {
     parts.push(`year_built >= @f_yearMin`);
     params.f_yearMin = f!.yearMin;
@@ -345,6 +447,13 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
   }
   if (f!.garageMin != null) parts.push(garageSql(f!.garageMin));
   for (const k of f!.features ?? []) parts.push(FEATURE_BY_KEY.get(k)!.sql);
+  if (f!.excludeIds?.length) {
+    const ids = f!.excludeIds.map((id, i) => {
+      params[`f_x${i}`] = id;
+      return `@f_x${i}`;
+    });
+    parts.push(`id NOT IN (${ids.join(", ")})`);
+  }
   return { sql: parts.map((p) => `(${p})`).join(" AND "), params };
 }
 

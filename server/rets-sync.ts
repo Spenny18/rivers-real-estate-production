@@ -104,6 +104,7 @@ function normalizeListing(row: Record<string, string>, optional: Array<{ column:
     parking: null,
     // Selected all along but never kept; custom reports filter on it.
     garageSpaces: rawInt(row.GarageSpaces),
+    lotSqft: lotSqftOf(row),
     listDate: rawText(row.ListingContractDate) ?? null,
     statusChangedAt: rawText(row.StatusChangeTimestamp) ?? null,
     daysOnMarket: null,
@@ -229,6 +230,16 @@ function rawBool(v: any): boolean | null {
   const s = String(v).trim().toUpperCase();
   if (s === "Y" || s === "YES" || s === "TRUE" || s === "1") return true;
   if (s === "N" || s === "NO" || s === "FALSE" || s === "0") return false;
+  return null;
+}
+
+/** Lot area in square feet: the feed's square-foot field, else its acres. */
+export function lotSqftOf(row: Record<string, any>): number | null {
+  const n = (v: unknown) => (v == null || v === "" ? NaN : Number(String(v).replace(/,/g, "")));
+  const sf = n(row.LotSizeSquareFeet);
+  if (Number.isFinite(sf) && sf > 0) return Math.round(sf);
+  const ac = n(row.LotSizeAcres);
+  if (Number.isFinite(ac) && ac > 0) return Math.round(ac * 43_560);
   return null;
 }
 

@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { RadiusPicker, type Centre } from "@/components/radius-picker";
+import { ReportHomes } from "@/components/report-homes";
 import {
   Select,
   SelectContent,
@@ -26,13 +27,21 @@ import { apiErrorMessage, apiRequest, apiUrl } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuthedImage } from "@/lib/authed-blob";
 
-type Kind = "city" | "subdivision" | "district" | "radius";
-const KIND_LABEL: Record<Kind, string> = { city: "City", subdivision: "Community", district: "District", radius: "Radius" };
-const KIND_PLURAL: Record<Kind, string> = { city: "cities", subdivision: "communities", district: "districts", radius: "places" };
+type Kind = "city" | "subdivision" | "district" | "radius" | "communities";
+const KIND_LABEL: Record<Kind, string> = { city: "City", subdivision: "Community", district: "District", radius: "Radius", communities: "Communities" };
+const KIND_PLURAL: Record<Kind, string> = { city: "cities", subdivision: "communities", district: "districts", radius: "places", communities: "communities" };
 
 /** Mirrors server/report-filters.ts ReportFilters. */
 interface Filters {
   radius?: { lat: number; lng: number; km: number; label: string };
+  communities?: string[];
+  priceMin?: number;
+  priceMax?: number;
+  bedsMin?: number;
+  bathsMin?: number;
+  lotSqftMin?: number;
+  lotSqftMax?: number;
+  excludeIds?: string[];
   yearMin?: number;
   yearMax?: number;
   sqftMin?: number;
@@ -69,6 +78,12 @@ const GARAGE_SHORT: Record<number, string> = { 1: "Garage", 2: "Double garage+",
 function describe(f: Filters | null | undefined, featureLabel: (k: string) => string): string {
   if (!f) return "";
   const out: string[] = [];
+  const k = (n: number) => (n >= 1_000_000 ? `$${+(n / 1_000_000).toFixed(2)}M` : `$${Math.round(n / 1000)}K`);
+  if (f.priceMin != null && f.priceMax != null) out.push(`${k(f.priceMin)}–${k(f.priceMax)}`);
+  else if (f.priceMin != null) out.push(`${k(f.priceMin)}+`);
+  else if (f.priceMax != null) out.push(`under ${k(f.priceMax)}`);
+  if (f.bedsMin != null) out.push(`${f.bedsMin}+ beds`);
+  if (f.bathsMin != null) out.push(`${f.bathsMin}+ baths`);
   if (f.yearMin != null && f.yearMax != null) out.push(`Built ${f.yearMin}–${f.yearMax}`);
   else if (f.yearMin != null) out.push(`Built ${f.yearMin}+`);
   else if (f.yearMax != null) out.push(`Built ≤${f.yearMax}`);
@@ -76,13 +91,29 @@ function describe(f: Filters | null | undefined, featureLabel: (k: string) => st
   else if (f.sqftMin != null) out.push(`${f.sqftMin.toLocaleString()}+ sq ft`);
   else if (f.sqftMax != null) out.push(`under ${f.sqftMax.toLocaleString()} sq ft`);
   if (f.garageMin) out.push(GARAGE_SHORT[f.garageMin] ?? `${f.garageMin}+ garage`);
-  for (const k of f.features ?? []) out.push(featureLabel(k));
+  if (f.lotSqftMin != null && f.lotSqftMax != null) out.push(`lot ${f.lotSqftMin.toLocaleString()}–${f.lotSqftMax.toLocaleString()} sq ft`);
+  else if (f.lotSqftMin != null) out.push(`lot ${f.lotSqftMin.toLocaleString()}+ sq ft`);
+  else if (f.lotSqftMax != null) out.push(`lot under ${f.lotSqftMax.toLocaleString()} sq ft`);
+  for (const key of f.features ?? []) out.push(featureLabel(key));
+  if (f.excludeIds?.length) out.push(`${f.excludeIds.length} left out`);
   return out.join(" · ");
 }
 
 const intOrUndef = (v: string): number | undefined => {
   const n = Number(v.replace(/[^0-9]/g, ""));
   return v.trim() && Number.isFinite(n) && n > 0 ? n : undefined;
+};
+/** "1.5m", "$900k", "1,250,000" → dollars. */
+const moneyOrUndef = (v: string): number | undefined => {
+  const t = v.trim().toLowerCase().replace(/[$,\s]/g, "");
+  const m = t.match(/^(\d+(?:\.\d+)?)(m|k)?$/);
+  if (!m) return undefined;
+  const n = Number(m[1]) * (m[2] === "m" ? 1_000_000 : m[2] === "k" ? 1000 : 1);
+  return n > 0 ? Math.round(n) : undefined;
+};
+const halfOrUndef = (v: string): number | undefined => {
+  const n = Number(v.trim());
+  return v.trim() && Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : undefined;
 };
 type Cls = "detached" | "semi_detached" | "row" | "apartment" | "all";
 
@@ -193,23 +224,49 @@ export default function AdminMarketReportsPage() {
   const [sqftMax, setSqftMax] = useState("");
   const [garageMin, setGarageMin] = useState(0);
   const [features, setFeatures] = useState<string[]>([]);
+  const [priceMin, setPriceMin] = useState("");
+  const [priceMax, setPriceMax] = useState("");
+  const [bedsMin, setBedsMin] = useState("");
+  const [bathsMin, setBathsMin] = useState("");
+  const [lotMin, setLotMin] = useState("");
+  const [lotMax, setLotMax] = useState("");
+  /** Communities picked for a community report: one is a community report, more are reported together. */
+  const [picked, setPicked] = useState<Array<{ name: string; city: string | null }>>([]);
+  const [areaName, setAreaName] = useState("");
+  /** Homes unticked in the list below. */
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const multi = kind === "subdivision" && picked.length > 1;
+  const reqKind: Kind = multi ? "communities" : kind;
+  const pickedCities = Array.from(new Set(picked.map((p) => p.city ?? "")));
+  const reqName = kind === "radius" ? "radius" : multi ? areaName.trim() || "communities" : kind === "subdivision" ? picked[0]?.name ?? "" : name;
+  const reqCity = kind === "subdivision" ? (multi ? (pickedCities.length === 1 && pickedCities[0] ? pickedCities[0] : null) : picked[0]?.city ?? null) : city;
   const [describeText, setDescribeText] = useState("");
   const [reading, setReading] = useState<{ notes: string[]; unapplied: string[] } | null>(null);
 
   const filters = useMemo<Filters | null>(() => {
     const f: Filters = {};
     if (kind === "radius" && centre) f.radius = { lat: centre.lat, lng: centre.lng, km, label: centre.label };
+    if (multi) f.communities = picked.map((p) => p.name);
+    f.priceMin = moneyOrUndef(priceMin);
+    f.priceMax = moneyOrUndef(priceMax);
+    f.bedsMin = intOrUndef(bedsMin);
+    f.bathsMin = halfOrUndef(bathsMin);
+    f.lotSqftMin = intOrUndef(lotMin);
+    f.lotSqftMax = intOrUndef(lotMax);
     f.yearMin = intOrUndef(yearMin);
     f.yearMax = intOrUndef(yearMax);
     f.sqftMin = intOrUndef(sqftMin);
     f.sqftMax = intOrUndef(sqftMax);
     if (garageMin) f.garageMin = garageMin;
     if (features.length) f.features = features;
+    if (excluded.length) f.excludeIds = [...excluded].sort();
     const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Filters;
     return Object.keys(clean).length ? clean : null;
-  }, [kind, centre, km, yearMin, yearMax, sqftMin, sqftMax, garageMin, features]);
+  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded]);
   const filtersJson = filters ? JSON.stringify(filters) : "";
-  const activeFilterCount = [yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features].filter(Boolean).length;
+  const addCommunity = (n: string, c: string | null) =>
+    setPicked((cur) => (cur.some((p) => p.name.toLowerCase() === n.toLowerCase()) ? cur : [...cur, { name: n, city: c }]));
+  const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length].filter(Boolean).length;
 
   const clearFilters = () => {
     setYearMin("");
@@ -218,6 +275,13 @@ export default function AdminMarketReportsPage() {
     setSqftMax("");
     setGarageMin(0);
     setFeatures([]);
+    setPriceMin("");
+    setPriceMax("");
+    setBedsMin("");
+    setBathsMin("");
+    setLotMin("");
+    setLotMax("");
+    setExcluded([]);
     setReading(null);
   };
 
@@ -229,8 +293,14 @@ export default function AdminMarketReportsPage() {
     onSuccess: (d) => {
       // Fill the form; every field stays editable.
       if (d.kind) {
-        setKind(d.kind);
-        if (d.kind === "radius" && d.filters?.radius) {
+        setKind(d.kind === "communities" ? "subdivision" : d.kind);
+        if (d.kind === "communities" && d.filters?.communities?.length) {
+          setPicked(d.filters.communities.map((n) => ({ name: n, city: d.city })));
+          setAreaName(d.name ?? "");
+        } else if (d.kind === "subdivision" && d.name) {
+          setPicked([{ name: d.name, city: d.city }]);
+          setAreaName("");
+        } else if (d.kind === "radius" && d.filters?.radius) {
           setCentre({ lat: d.filters.radius.lat, lng: d.filters.radius.lng, label: d.filters.radius.label, city: d.city });
           setKm(d.filters.radius.km);
           setName("");
@@ -248,6 +318,13 @@ export default function AdminMarketReportsPage() {
       setSqftMax(f.sqftMax ? String(f.sqftMax) : "");
       setGarageMin(f.garageMin ?? 0);
       setFeatures(f.features ?? []);
+      setPriceMin(f.priceMin ? String(f.priceMin) : "");
+      setPriceMax(f.priceMax ? String(f.priceMax) : "");
+      setBedsMin(f.bedsMin ? String(f.bedsMin) : "");
+      setBathsMin(f.bathsMin ? String(f.bathsMin) : "");
+      setLotMin(f.lotSqftMin ? String(f.lotSqftMin) : "");
+      setLotMax(f.lotSqftMax ? String(f.lotSqftMax) : "");
+      setExcluded([]);
       setShowFilters(true);
       setReading({ notes: d.notes, unapplied: d.unapplied });
     },
@@ -265,17 +342,19 @@ export default function AdminMarketReportsPage() {
   }, [reports.data?.defaultPeriod]);
 
   const options = useMemo(() => {
-    if (kind === "radius") return [];
+    if (kind === "radius" || kind === "communities") return [];
     const list = kind === "city" ? scopes.data?.cities ?? [] : kind === "district" ? scopes.data?.districts ?? [] : scopes.data?.subdivisions ?? [];
     const q = search.trim().toLowerCase();
     return (q ? list.filter((o) => o.name.toLowerCase().includes(q)) : list).slice(0, 40);
   }, [scopes.data, kind, search]);
 
-  const scopeReady = kind === "radius" ? !!centre : !!name;
-  const query =
-    scopeReady && period
-      ? `kind=${kind}&name=${encodeURIComponent(kind === "radius" ? "radius" : name)}${city ? `&city=${encodeURIComponent(city)}` : ""}&cls=${cls}&period=${period}${filtersJson ? `&filters=${encodeURIComponent(filtersJson)}` : ""}`
-      : null;
+  const scopeReady = kind === "radius" ? !!centre : kind === "subdivision" ? picked.length > 0 : !!name;
+  const requestFor = (json: string) =>
+    `kind=${reqKind}&name=${encodeURIComponent(reqName)}${reqCity ? `&city=${encodeURIComponent(reqCity)}` : ""}&cls=${cls}&period=${period}${json ? `&filters=${encodeURIComponent(json)}` : ""}`;
+  const query = scopeReady && period ? requestFor(filtersJson) : null;
+  // The list of homes ignores what was left out, so unticking doesn't reload it.
+  const homesFilters = filters ? (({ excludeIds: _x, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
+  const homesQuery = scopeReady && period ? requestFor(homesFilters).replace(/&period=[^&]*/, "") : null;
   // How many sales fit, before anything is rendered. Only worth asking once
   // filters narrow the scope.
   const matchQuery = query && filters ? query.replace(/&period=[^&]*/, "") : null;
@@ -286,7 +365,7 @@ export default function AdminMarketReportsPage() {
 
   const generate = useMutation({
     mutationFn: async () => {
-      const r = await apiRequest("POST", "/api/admin/market/reports/generate", { kind, name: kind === "radius" ? "radius" : name, city, cls, period, filters });
+      const r = await apiRequest("POST", "/api/admin/market/reports/generate", { kind: reqKind, name: reqName, city: reqCity, cls, period, filters });
       return (await r.json()) as { report: StoredReport };
     },
     onSuccess: (r) => {
@@ -297,7 +376,7 @@ export default function AdminMarketReportsPage() {
   });
 
   const addPreset = useMutation({
-    mutationFn: async () => apiRequest("POST", "/api/admin/market/reports/presets", { kind, name: kind === "radius" ? "radius" : name, city, cls, filters }),
+    mutationFn: async () => apiRequest("POST", "/api/admin/market/reports/presets", { kind: reqKind, name: reqName, city: reqCity, cls, filters }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["/api/admin/market/reports/presets"] });
       toast({ title: "Added to the monthly set" });
@@ -343,9 +422,9 @@ export default function AdminMarketReportsPage() {
   const presetList = presets.data?.presets ?? [];
   const isPreset = presetList.some(
     (p) =>
-      p.kind === kind &&
-      (kind === "radius" || p.name === name) &&
-      (p.city ?? null) === (city ?? null) &&
+      p.kind === reqKind &&
+      (reqKind === "radius" || reqKind === "communities" || p.name === reqName) &&
+      (p.city ?? null) === (reqCity ?? null) &&
       p.cls === cls &&
       JSON.stringify(p.filters ?? null) === JSON.stringify(filters ?? null),
   );
@@ -402,7 +481,7 @@ export default function AdminMarketReportsPage() {
             <div className="grid gap-4 lg:grid-cols-[210px_1fr_180px_190px]">
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">Scope</label>
-                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
+                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="subdivision">Community</SelectItem>
@@ -422,12 +501,42 @@ export default function AdminMarketReportsPage() {
               ) : (
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">
-                  {KIND_LABEL[kind]} {name ? `· ${name}${city ? ` (${city})` : ""}` : ""}
+                  {kind === "subdivision"
+                    ? picked.length > 1
+                      ? `Communities · ${picked.length} reported together`
+                      : `Community${picked[0] ? ` · ${picked[0].name}${picked[0].city ? ` (${picked[0].city})` : ""}` : " · add one or more"}`
+                    : `${KIND_LABEL[kind]} ${name ? `· ${name}${city ? ` (${city})` : ""}` : ""}`}
                 </label>
+                {kind === "subdivision" && picked.length > 0 && (
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5" data-testid="picked-communities">
+                    {picked.map((p) => (
+                      <span key={`${p.name}|${p.city ?? ""}`} className="inline-flex items-center gap-1 rounded-sm bg-secondary px-2 py-0.5 text-[13px]">
+                        {p.name}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${p.name}`}
+                          onClick={() => setPicked((cur) => cur.filter((x) => x !== p))}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                    {picked.length > 1 && (
+                      <Input
+                        value={areaName}
+                        onChange={(e) => setAreaName(e.target.value)}
+                        placeholder="Name this area (optional), e.g. Upper West Side"
+                        className="h-7 w-72 text-[13px]"
+                        data-testid="input-area-name"
+                      />
+                    )}
+                  </div>
+                )}
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={scopes.isLoading ? "Loading…" : `Search ${KIND_PLURAL[kind]} with sales…`}
+                  placeholder={scopes.isLoading ? "Loading…" : kind === "subdivision" && picked.length ? "Add another community…" : `Search ${KIND_PLURAL[kind]} with sales…`}
                   className="h-10"
                   data-testid="input-scope-search"
                 />
@@ -443,7 +552,11 @@ export default function AdminMarketReportsPage() {
                     <button
                       type="button"
                       className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-secondary border-t border-border text-muted-foreground"
-                      onClick={() => { setName(search.trim()); setCity(kind === "city" ? null : "Calgary"); setSearch(""); }}
+                      onClick={() => {
+                        if (kind === "subdivision") addCommunity(search.trim(), "Calgary");
+                        else { setName(search.trim()); setCity(kind === "city" ? null : "Calgary"); }
+                        setSearch("");
+                      }}
                       data-testid="button-use-typed-scope"
                     >
                       <span>Use “{search.trim()}” as typed</span>
@@ -454,7 +567,11 @@ export default function AdminMarketReportsPage() {
                         key={`${o.name}|${o.city ?? ""}`}
                         type="button"
                         className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-secondary"
-                        onClick={() => { setName(o.name); setCity(o.city ?? null); setSearch(""); }}
+                        onClick={() => {
+                          if (kind === "subdivision") addCommunity(o.name, o.city ?? null);
+                          else { setName(o.name); setCity(o.city ?? null); }
+                          setSearch("");
+                        }}
                       >
                         <span>{o.name}{o.city && kind !== "city" ? <span className="text-muted-foreground"> · {o.city}</span> : null}</span>
                         <span className="text-muted-foreground tabular-nums">{o.sales} sales</span>
@@ -505,7 +622,7 @@ export default function AdminMarketReportsPage() {
                 <SlidersHorizontal className="w-4 h-4" />
                 <span className="font-medium">Custom filters</span>
                 <span className="text-muted-foreground">
-                  {activeFilterCount ? `· ${describe(filters, featureLabel)}` : "· year built, size, garage, walkout and more"}
+                  {activeFilterCount ? `· ${describe(filters, featureLabel)}` : "· price, beds, lot, year built, size, garage, walkout and more"}
                 </span>
               </button>
               {showFilters && (
@@ -516,7 +633,7 @@ export default function AdminMarketReportsPage() {
                       <Textarea
                         value={describeText}
                         onChange={(e) => setDescribeText(e.target.value)}
-                        placeholder="e.g. Detached homes within 2 km of Aspen Woods, built 2005 to 2015, over 2,500 sq ft, triple garage and a walkout basement"
+                        placeholder="e.g. Detached homes in West Springs, Aspen Woods and Springbank Hill, built 2005 to 2015, over 2,500 sq ft, 4+ beds, under $2M, triple garage and a walkout basement"
                         className="min-h-[60px] text-sm"
                         data-testid="input-describe"
                       />
@@ -540,6 +657,33 @@ export default function AdminMarketReportsPage() {
                         )}
                       </div>
                     )}
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_120px_120px_1fr]">
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">List price</label>
+                      <div className="flex items-center gap-2">
+                        <Input value={priceMin} onChange={(e) => setPriceMin(e.target.value)} placeholder="Min, e.g. 1.2m" className="h-9" data-testid="input-price-min" />
+                        <span className="text-muted-foreground">–</span>
+                        <Input value={priceMax} onChange={(e) => setPriceMax(e.target.value)} placeholder="Max" className="h-9" data-testid="input-price-max" />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Beds (min)</label>
+                      <Input value={bedsMin} onChange={(e) => setBedsMin(e.target.value)} placeholder="Any" inputMode="numeric" className="h-9" data-testid="input-beds-min" />
+                    </div>
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Baths (min)</label>
+                      <Input value={bathsMin} onChange={(e) => setBathsMin(e.target.value)} placeholder="Any" inputMode="decimal" className="h-9" data-testid="input-baths-min" />
+                    </div>
+                    <div>
+                      <label className="eyebrow text-muted-foreground block mb-1.5">Lot size (sq ft)</label>
+                      <div className="flex items-center gap-2">
+                        <Input value={lotMin} onChange={(e) => setLotMin(e.target.value)} placeholder="Min" inputMode="numeric" className="h-9" data-testid="input-lot-min" />
+                        <span className="text-muted-foreground">–</span>
+                        <Input value={lotMax} onChange={(e) => setLotMax(e.target.value)} placeholder="Max" inputMode="numeric" className="h-9" data-testid="input-lot-max" />
+                      </div>
+                    </div>
                   </div>
 
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_200px]">
@@ -617,6 +761,15 @@ export default function AdminMarketReportsPage() {
               </div>
             )}
             {matchQuery && match.error && <div className="mt-3 text-sm text-destructive">{apiErrorMessage(match.error)}</div>}
+
+            {homesQuery && (
+              <ReportHomes
+                query={homesQuery}
+                excluded={excluded}
+                onToggle={(id, keep) => setExcluded((cur) => (keep ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
+                onKeepAll={() => setExcluded([])}
+              />
+            )}
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Button

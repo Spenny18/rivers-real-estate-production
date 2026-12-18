@@ -18,10 +18,10 @@ import { CITYWIDE, periodLabel } from "./market-report";
 import { buildReportData, defaultReportPeriod } from "./market-report-render";
 import { renderReportToFiles } from "./render-host";
 import { ensureNeighbourhoodReports } from "./neighbourhood-reports";
-import { filtersKey, parseFilters, radiusTitle, type ReportFilters } from "./report-filters";
+import { communitiesTitle, filtersKey, parseFilters, radiusTitle, type ReportFilters } from "./report-filters";
 
 export type ScopeKind = Scope["kind"];
-export const SCOPE_KINDS: readonly ScopeKind[] = ["city", "subdivision", "district", "radius"];
+export const SCOPE_KINDS: readonly ScopeKind[] = ["city", "subdivision", "district", "radius", "communities"];
 
 export interface ReportRequest {
   kind: ScopeKind;
@@ -39,7 +39,7 @@ export function parseReportRequest(q: Record<string, unknown>): ReportRequest | 
   const cls = String(q.cls ?? "all");
   let city = q.city ? String(q.city).trim() : null;
   const period = q.period ? String(q.period) : undefined;
-  if (!(SCOPE_KINDS as readonly string[]).includes(kind)) return { error: "kind must be city, subdivision, district or radius" };
+  if (!(SCOPE_KINDS as readonly string[]).includes(kind)) return { error: "kind must be city, subdivision, district, radius or communities" };
   const filters = parseFilters(q.filters);
   if (filters && "error" in filters) return { error: filters.error };
   if (kind === "radius") {
@@ -48,8 +48,15 @@ export function parseReportRequest(q: Record<string, unknown>): ReportRequest | 
     name = radiusTitle(filters.radius);
     city = city || "Calgary";
   }
+  if (kind === "communities") {
+    if (!filters?.communities?.length) return { error: "pick at least one community" };
+    // A name of the user's own ("Upper West Side") or the communities themselves.
+    if (!name || name.toLowerCase() === "communities") name = communitiesTitle(filters.communities);
+    name = name.slice(0, 80);
+  }
   if (!name) return { error: "name is required" };
   if (kind !== "radius" && filters?.radius) return { error: "a radius report needs kind=radius" };
+  if (kind !== "communities" && filters?.communities?.length) return { error: "a several-community report needs kind=communities" };
   if (cls !== "all" && !(PROPERTY_CLASSES as readonly string[]).includes(cls)) return { error: "unknown property class" };
   if (period && !isValidPeriod(period)) return { error: "period must be YYYY-MM" };
   return { kind: kind as ScopeKind, name, city, cls: cls as ClassFilter, period, filters: filters ?? null };

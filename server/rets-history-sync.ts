@@ -32,6 +32,7 @@
 import { RetsClient, RetsAuthError } from "./rets-client";
 import { storage } from "./storage";
 import { withBusyRetry } from "./db-retry";
+import { lotSqftOf } from "./rets-sync";
 import type { InsertMlsHistory } from "@shared/schema";
 
 export const OFF_MARKET_STATUSES = ["S", "X", "W", "T"] as const;
@@ -68,6 +69,8 @@ const SELECT_FIELDS = [
   "LotFeatures",
   "ArchitecturalStyle",
   "Suite",
+  "LotSizeSquareFeet",
+  "LotSizeAcres",
   "StatusChangeTimestamp",
   "ModificationTimestamp",
   "MlsStatus",
@@ -197,6 +200,7 @@ export function normalizeHistoryRow(row: Record<string, string>): InsertMlsHisto
     lotFeatures: text(row.LotFeatures),
     architecturalStyle: text(row.ArchitecturalStyle),
     suite: text(row.Suite),
+    lotSqft: lotSqftOf(row),
     statusChangedAt,
     modifiedAt: text(row.ModificationTimestamp),
     syncedAt: new Date().toISOString(),
