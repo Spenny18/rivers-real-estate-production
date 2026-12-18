@@ -14,7 +14,10 @@ import { apiErrorMessage, apiUrl } from "@/lib/queryClient";
 
 export interface MatchedHome {
   id: string;
-  status: "sold" | "active";
+  /** Pending and expired homes are listed for comparison; the report's figures count sold and active. */
+  status: "sold" | "active" | "pending" | "expired";
+  /** Pending since, or the expiry/termination date. */
+  offMarketDate: string | null;
   address: string | null;
   community: string | null;
   city: string | null;
@@ -67,13 +70,42 @@ const dateText = (d: string | null) =>
 
 const MIN_SCORES = [100, 95, 90, 85, 80, 75, 70, 60, 50];
 
-type SortKey = "match" | "price" | "date" | "beds" | "sqft" | "built" | "lot";
+type SortKey = "match" | "price" | "ppsf" | "date" | "beds" | "sqft" | "built" | "lot";
+
+type Status = MatchedHome["status"];
+const STATUSES: Status[] = ["active", "pending", "sold", "expired"];
+const STATUS_LABEL: Record<Status, string> = { active: "For sale", pending: "Pending", sold: "Sold", expired: "Expired / terminated" };
+const STATUS_BADGE: Record<Status, { text: string; tone: string }> = {
+  active: { text: "For sale", tone: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200" },
+  pending: { text: "Pending", tone: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200" },
+  sold: { text: "Sold", tone: "bg-secondary" },
+  expired: { text: "Expired", tone: "bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-200" },
+};
+
+/** Sold price for a sale; list price otherwise. */
+const priceOf = (h: MatchedHome) => (h.status === "sold" ? h.soldPrice : h.listPrice);
+/** Dollars per square foot, on the same price. */
+export const ppsfOf = (h: MatchedHome): number | null => {
+  const p = priceOf(h);
+  return p && h.sqft && h.sqft > 300 ? p / h.sqft : null;
+};
+function medianOf(xs: number[]): number | null {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
 
 const sortValue: Record<SortKey, (h: MatchedHome) => number> = {
   match: (h) => h.score,
-  price: (h) => (h.status === "sold" ? h.soldPrice : h.listPrice) ?? -1,
+  price: (h) => priceOf(h) ?? -1,
+  ppsf: (h) => ppsfOf(h) ?? -1,
   // For sale now sorts as the newest.
-  date: (h) => (h.status === "active" ? Infinity : h.soldDate ? Date.parse(h.soldDate) : -1),
+  date: (h) => {
+    if (h.status === "active") return Infinity;
+    const d = h.status === "sold" ? h.soldDate : h.offMarketDate;
+    return d ? Date.parse(d) : -1;
+  },
   beds: (h) => h.beds ?? -1,
   sqft: (h) => h.sqft ?? -1,
   built: (h) => h.yearBuilt ?? -1,
@@ -117,7 +149,7 @@ export function ReportHomes({
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [show, setShow] = useState<"all" | "sold" | "active">("all");
+  const [show, setShow] = useState<"all" | Status>("all");
   const [showClose, setShowClose] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "match", desc: true });
   const homes = useQuery<{ homes: MatchedHome[]; criteria: Array<{ key: string; label: string }>; truncated: boolean }>({
@@ -132,10 +164,14 @@ export function ReportHomes({
   const closeCount = all.filter((h) => !h.fits).length;
   // Close matches show when asked for, and always once ticked in.
   const list = all.filter((h) => h.fits || showClose || added.has(h.id));
-  const sold = list.filter((h) => h.status === "sold");
-  const active = list.filter((h) => h.status === "active");
+  const byStatus = (st: Status) => list.filter((h) => h.status === st);
+  // Median $/sq ft of the homes ticked in, for each status.
+  const ppsf = STATUSES.map((st) => {
+    const vals = all.filter((h) => h.status === st && inReport(h)).map(ppsfOf).filter((v): v is number => v != null);
+    return { st, median: medianOf(vals), n: vals.length };
+  });
   const shown = useMemo(() => {
-    const rows = show === "sold" ? sold : show === "active" ? active : list;
+    const rows = show === "all" ? list : byStatus(show);
     const v = sortValue[sort.key];
     // Ties keep the server's order (exact matches first, best score, newest).
     return rows
@@ -175,6 +211,7 @@ export function ReportHomes({
         {homes.data && (
           <span className="text-muted-foreground">
             · {counted(all.filter((h) => h.status === "sold"))} sold in the last 12 months · {counted(all.filter((h) => h.status === "active"))} for sale now
+            {` · ${counted(all.filter((h) => h.status === "pending"))} pending · ${counted(all.filter((h) => h.status === "expired"))} expired or terminated`}
             {included.length > 0 && ` · ${included.length} close ${included.length === 1 ? "match" : "matches"} added`}
             {excluded.length > 0 && ` · ${excluded.length} left out`}
           </span>
@@ -197,7 +234,7 @@ export function ReportHomes({
                     : "Untick a home to leave it out of the report. Click a row for its details."}
                 </span>
                 <span className="ml-auto flex gap-1">
-                  {(["all", "sold", "active"] as const).map((k) => (
+                  {(["all", ...STATUSES] as const).map((k) => (
                     <button
                       key={k}
                       type="button"
@@ -205,7 +242,7 @@ export function ReportHomes({
                       className={`rounded-sm px-2 py-0.5 ${show === k ? "bg-foreground text-background" : "hover:bg-secondary"}`}
                       data-testid={`button-homes-${k}`}
                     >
-                      {k === "all" ? `All ${list.length}` : k === "sold" ? `Sold ${sold.length}` : `For sale ${active.length}`}
+                      {k === "all" ? `All ${list.length}` : `${STATUS_LABEL[k]} ${byStatus(k).length}`}
                     </button>
                   ))}
                 </span>
@@ -255,6 +292,22 @@ export function ReportHomes({
                   </button>
                 )}
               </div>
+              <div className="mx-4 mb-2 grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-border bg-border text-xs sm:grid-cols-4" data-testid="ppsf-by-status">
+                {ppsf.map(({ st, median, n }) => (
+                  <div key={st} className="bg-background px-3 py-2">
+                    <div className="text-muted-foreground">Median $/sq ft · {STATUS_LABEL[st]}</div>
+                    <div className="mt-0.5 text-base font-medium tabular-nums text-foreground" data-testid={`ppsf-${st}`}>
+                      {median == null ? "—" : `$${Math.round(median).toLocaleString()}`}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {n === 0 ? "no homes with a size" : `${n} ${n === 1 ? "home" : "homes"} · ${st === "sold" ? "sold price" : "list price"}`}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-4 pb-2 text-[11px] text-muted-foreground">
+                Pending and expired homes are listed for comparison. The report's charts count sold and for-sale homes. Untick any home to drop it from these medians.
+              </div>
               {shown.length === 0 ? (
                 <div className="px-4 pb-3 text-sm text-muted-foreground">
                   No homes match.{!showClose && closeCount > 0 && " Tick “Show close matches” to see the near misses."}
@@ -269,6 +322,7 @@ export function ReportHomes({
                         <th className="px-2 py-1.5">Address</th>
                         <th className="px-2 py-1.5">Community</th>
                         {header("price", "Price")}
+                        {header("ppsf", "$/sq ft")}
                         {header("date", "Date", false)}
                         {header("beds", "Beds")}
                         <th className="px-2 py-1.5 text-right">Baths</th>
@@ -337,7 +391,8 @@ function HomeRow({
   onOpen: () => void;
 }) {
   const [photoOk, setPhotoOk] = useState(true);
-  const price = h.status === "sold" ? h.soldPrice : h.listPrice;
+  const price = priceOf(h);
+  const perSqft = ppsfOf(h);
   const mapUrl =
     h.lat != null && h.lng != null
       ? `https://www.google.com/maps/search/?api=1&query=${h.lat},${h.lng}`
@@ -366,14 +421,17 @@ function HomeRow({
         <td className="px-2 py-1.5">
           <span className="font-medium">{h.address ?? h.id}</span>
           <span
-            className={`ml-2 rounded-sm px-1.5 py-px text-[10px] uppercase tracking-wide no-underline ${h.status === "sold" ? "bg-secondary" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"}`}
+            className={`ml-2 rounded-sm px-1.5 py-px text-[10px] uppercase tracking-wide no-underline ${STATUS_BADGE[h.status].tone}`}
           >
-            {h.status === "sold" ? "Sold" : "For sale"}
+            {STATUS_BADGE[h.status].text}
           </span>
         </td>
         <td className="px-2 py-1.5">{h.community ?? "—"}</td>
         <td className="px-2 py-1.5 text-right tabular-nums">{money(price)}</td>
-        <td className="px-2 py-1.5 whitespace-nowrap">{h.status === "sold" ? dateText(h.soldDate) : "Now"}</td>
+        <td className="px-2 py-1.5 text-right tabular-nums">{perSqft == null ? "—" : `$${Math.round(perSqft).toLocaleString()}`}</td>
+        <td className="px-2 py-1.5 whitespace-nowrap">
+          {h.status === "sold" ? dateText(h.soldDate) : h.status === "active" ? "Now" : h.status === "pending" ? `Since ${dateText(h.offMarketDate)}` : dateText(h.offMarketDate)}
+        </td>
         <td className="px-2 py-1.5 text-right tabular-nums">{num(h.beds)}</td>
         <td className="px-2 py-1.5 text-right tabular-nums">{num(h.baths)}</td>
         <td className="px-2 py-1.5 text-right tabular-nums">{num(h.sqft)}</td>
@@ -400,7 +458,7 @@ function HomeRow({
       {isOpen && (
         <tr className="border-b border-border bg-secondary/40" data-testid={`details-home-${h.id}`}>
           <td />
-          <td colSpan={criteria.length ? 11 : 10} className="px-2 py-3">
+          <td colSpan={criteria.length ? 12 : 11} className="px-2 py-3">
             {criteria.length > 0 && (
               <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-[13px]" data-testid={`criteria-${h.id}`}>
                 <span className="font-medium">{h.score}% match:</span>
@@ -428,7 +486,7 @@ function HomeRow({
               )}
               <div className="grid flex-1 gap-x-6 gap-y-1 text-[13px] sm:grid-cols-2">
                 <Detail label="MLS®" value={h.id} />
-                <Detail label={h.status === "sold" ? "Sold / listed" : "Listed at"} value={h.status === "sold" ? `${money(h.soldPrice)} / ${money(h.listPrice)}` : money(h.listPrice)} />
+                <Detail label={h.status === "sold" ? "Sold / listed" : h.status === "expired" ? "Last listed at" : "Listed at"} value={h.status === "sold" ? `${money(h.soldPrice)} / ${money(h.listPrice)}` : money(h.listPrice)} />
                 <Detail label="Days on market" value={num(h.daysOnMarket)} />
                 <Detail label="Style" value={h.style} />
                 <Detail label="Garage" value={[h.garageSpaces ? `${h.garageSpaces} stalls` : null, h.parking].filter(Boolean).join(" · ") || null} />

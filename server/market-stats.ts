@@ -249,8 +249,16 @@ export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPer
 
 export interface MatchedHome {
   id: string;
-  /** "sold" in the window, or "active" now. */
-  status: "sold" | "active";
+  /**
+   * "sold" in the window, "active" now, "pending" (gone from the active feed
+   * in the last 90 days with no sold, expired or withdrawn record yet: a
+   * conditional or firm sale waiting to close), or "expired" (expired,
+   * terminated or withdrawn in the window). Only sold and active homes feed
+   * the report's figures; pending and expired are listed for comparison.
+   */
+  status: "sold" | "active" | "pending" | "expired";
+  /** Pending since, or the expiry/termination date. */
+  offMarketDate: string | null;
   address: string | null;
   community: string | null;
   city: string | null;
@@ -304,6 +312,9 @@ const HOME_COLS = `id, list_price AS listPrice, full_address AS address, subdivi
   garage_spaces AS garageSpaces, parking_features AS parking, basement, lot_features AS lotFeatures,
   architectural_style AS style, lat, lng`;
 
+/** A listing off the active feed this recently, with no off-market record, counts as pending. */
+export const PENDING_DAYS = 90;
+
 /** Homes scoring at least this are shown as close matches. */
 export const CLOSE_MATCH_MIN = 50;
 
@@ -356,7 +367,7 @@ export function matchedHomes(
       .all({ ...params(pool, cls, extra), ...crit.params, ...incParams }) as any[];
   const fitsCol = `${crit.sql ? `COALESCE((${crit.sql}), 0)` : "1"} AS fits, ${incSql} AS included${gradeCols}`;
   const sold = run(
-    `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate,
+    `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate, NULL AS offMarketDate,
             EXISTS (SELECT 1 FROM mls_listings l WHERE l.id = home.id) AS hasPage, ${MAP_COLS}, ${fitsCol}
        FROM mls_history AS home
       WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE} AND ${where}`,
@@ -364,11 +375,30 @@ export function matchedHomes(
     { start, end },
   );
   const active = run(
-    `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, 1 AS hasPage, ${MAP_COLS}, ${fitsCol}
+    `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, NULL AS offMarketDate, 1 AS hasPage, ${MAP_COLS}, ${fitsCol}
        FROM mls_listings AS home
       WHERE status = 'Active' AND ${where}`,
     "listPrice DESC",
     {},
+  );
+  // Off the active feed lately and not yet recorded as sold, expired or
+  // withdrawn: under contract. The history sync re-reads the last 45 days
+  // of every off-market status, so a listing still missing from it is pending.
+  const pending = run(
+    `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, substr(removed_at, 1, 10) AS offMarketDate, 1 AS hasPage, ${MAP_COLS}, ${fitsCol}
+       FROM mls_listings AS home
+      WHERE status = 'Removed' AND removed_at >= @pendingSince
+        AND NOT EXISTS (SELECT 1 FROM mls_history h WHERE h.id = home.id) AND ${where}`,
+    "offMarketDate DESC",
+    { pendingSince: new Date(Date.now() - PENDING_DAYS * 864e5).toISOString() },
+  );
+  const expired = run(
+    `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, off_market_date AS offMarketDate,
+            EXISTS (SELECT 1 FROM mls_listings l WHERE l.id = home.id) AS hasPage, ${MAP_COLS}, ${fitsCol}
+       FROM mls_history AS home
+      WHERE status IN ('X', 'W', 'T') AND off_market_date BETWEEN @start AND @end AND list_price >= ${MIN_SANE_PRICE} AND ${where}`,
+    "offMarketDate DESC",
+    { start, end },
   );
   const shape = ({ mapJson, fits, included: inc, grades, ...r }: any, status: MatchedHome["status"]): MatchedHome => {
     for (const k of Object.keys(r)) if (/^g\d+$/.test(k)) delete r[k];
@@ -394,9 +424,14 @@ export function matchedHomes(
     };
   };
   return {
-    homes: [...active.slice(0, limit).map((r) => shape(r, "active")), ...sold.slice(0, limit).map((r) => shape(r, "sold"))],
+    homes: [
+      ...active.slice(0, limit).map((r) => shape(r, "active")),
+      ...pending.slice(0, limit).map((r) => shape(r, "pending")),
+      ...sold.slice(0, limit).map((r) => shape(r, "sold")),
+      ...expired.slice(0, limit).map((r) => shape(r, "expired")),
+    ],
     criteria: criteria.map(({ key, label }) => ({ key, label })),
-    truncated: sold.length > limit || active.length > limit,
+    truncated: [sold, active, pending, expired].some((l) => l.length > limit),
   };
 }
 

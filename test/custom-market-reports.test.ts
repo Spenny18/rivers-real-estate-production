@@ -390,3 +390,36 @@ test("a minimum match score counts every home that reaches it", () => {
   assert.equal((parseFilters({ minScore: 100, bedsMin: 3 }) as any).minScore, undefined);
   assert.ok("error" in (parseFilters({ minScore: 30 }) as any));
 });
+
+test("the homes list also shows pending and expired homes, which don't change the report figures", () => {
+  const place = { subdivision: "Pendleton Park", city: "Okotoks", ...FAR };
+  const soldOne = sale({ price: 1_000_000, sqft: 2000, ...place });
+  const expiredOne = { ...sale({ price: 1_200_000, sqft: 2400, ...place }), status: "X", closePrice: null, closeDate: null, offMarketDate: closeDay };
+  storage.upsertMlsHistory([soldOne, expiredOne]);
+  const now = new Date().toISOString();
+  const listing = (id: string, removedAt: string | null, listPrice: number) => {
+    storage.upsertMlsListing({
+      id, mlsNumber: id, status: "Active", listPrice, fullAddress: `${id} Pendleton Way`, city: "Okotoks", subdivision: "Pendleton Park",
+      propertySubType: "Detached", sqft: 2500, lat: FAR.lat, lng: FAR.lng, syncedAt: now, createdAt: now,
+    } as any);
+    if (removedAt) sqlite.prepare(`UPDATE mls_listings SET status = 'Removed', removed_at = ? WHERE id = ?`).run(removedAt, id);
+  };
+  listing("PEND1", now, 1_250_000); // off the feed this week, nothing in history: pending
+  listing("OLD1", new Date(Date.now() - 200 * 864e5).toISOString(), 1_300_000); // long gone: not pending
+  listing("ACT1", null, 1_400_000);
+  listing(expiredOne.id, now, 1_200_000); // off the feed, but history says expired
+
+  const scope = { kind: "subdivision" as const, name: "Pendleton Park", city: "Okotoks" };
+  const homes = matchedHomes(scope, "detached").homes;
+  const byStatus = (st: string) => homes.filter((h) => h.status === st).map((h) => h.id);
+  assert.deepEqual(byStatus("active"), ["ACT1"]);
+  assert.deepEqual(byStatus("pending"), ["PEND1"]);
+  assert.deepEqual(byStatus("sold"), [soldOne.id]);
+  assert.deepEqual(byStatus("expired"), [expiredOne.id]);
+  assert.equal(homes.find((h) => h.id === "PEND1")!.offMarketDate, now.slice(0, 10));
+  assert.equal(homes.find((h) => h.id === expiredOne.id)!.offMarketDate, closeDay);
+  // The report still counts one sale and one active listing.
+  const s = matchSummary(scope, "detached");
+  assert.equal(s.sales, 1);
+  assert.equal(s.active, 1);
+});
