@@ -23,7 +23,7 @@
 
 import { annualMedians, CLASS_LABEL, currentPeriod, priceBands, series, shiftPeriod, type ClassFilter, type Scope } from "./market-stats";
 import type { ReportData } from "./report-pages";
-import { describeFilters, withoutRadius } from "./report-filters";
+import { communitiesTitle, describeFilters, withoutPlace } from "./report-filters";
 
 export * from "./report-pages";
 
@@ -37,8 +37,14 @@ export function buildReportData(scope: Scope, cls: ClassFilter, period = default
   // The city line compares like with like: a report on triple-garage homes
   // built 2005–2015 sets them against the city's triple-garage homes built
   // 2005–2015, not every detached sale.
-  const cityScope: Scope = { kind: "city", name: cityName, filters: withoutRadius(scope.filters) };
-  const filterLine = describeFilters(scope.filters).join(" · ");
+  const cityScope: Scope = { kind: "city", name: cityName, filters: withoutPlace(scope.filters) };
+  // Homes left out by hand aren't mentioned: the report is about the market, and
+  // the list of what was kept lives with the saved report's filters.
+  const lines = describeFilters(scope.filters);
+  // A named area ("Upper West Side") says which communities it is.
+  const list = scope.kind === "communities" ? scope.filters?.communities ?? [] : [];
+  if (list.length && communitiesTitle(list) !== scope.name) lines.unshift(communitiesTitle(list));
+  const filterLine = lines.join(" · ");
   const endYear = Number(period.slice(0, 4));
   const at = new Date(Date.UTC(endYear, Number(period.slice(5)) - 1, 15));
   return {

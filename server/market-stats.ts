@@ -45,9 +45,10 @@ export const CLASS_LABEL: Record<ClassFilter, string> = {
 export interface Scope {
   /**
    * A whole city, one community, a board district ("CAL Zone W"), or a
-   * circle on the map (`filters.radius` is the circle; `name` its title).
+   * circle on the map (`filters.radius` is the circle; `name` its title), or
+   * several communities together (`filters.communities`; `name` its title).
    */
-  kind: "city" | "subdivision" | "district" | "radius";
+  kind: "city" | "subdivision" | "district" | "radius" | "communities";
   name: string;
   /**
    * Optional city to disambiguate a subdivision name that exists in two
@@ -107,6 +108,11 @@ function placeWhere(scope: Scope): string {
   if (scope.kind === "radius") {
     // The circle itself is in the filters; a radius with no circle matches nothing.
     return scope.filters?.radius ? "1 = 1" : "0 = 1";
+  }
+  if (scope.kind === "communities") {
+    // The list is in the filters; `name` is only the title.
+    if (!scope.filters?.communities?.length) return "0 = 1";
+    return scope.city ? "city = @scopeCity" : "1 = 1";
   }
   if (scope.kind === "city") return `city = @name`;
   const col = scope.kind === "district" ? "district" : "subdivision";
@@ -213,6 +219,87 @@ export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPer
     featureData = { known: r.known ?? 0, total: r.total };
   }
   return { months, sales: prices.length, medianSoldPrice: median(prices), active, featureData };
+}
+
+// ---- The homes behind a report -------------------------------------------------
+
+export interface MatchedHome {
+  id: string;
+  /** "sold" in the window, or "active" now. */
+  status: "sold" | "active";
+  address: string | null;
+  community: string | null;
+  city: string | null;
+  listPrice: number | null;
+  soldPrice: number | null;
+  soldDate: string | null;
+  daysOnMarket: number | null;
+  beds: number | null;
+  baths: number | null;
+  sqft: number | null;
+  lotSqft: number | null;
+  yearBuilt: number | null;
+  garageSpaces: number | null;
+  parking: string | null;
+  basement: string | null;
+  lotFeatures: string | null;
+  style: string | null;
+  lat: number | null;
+  lng: number | null;
+  /** The home has a page on the site (it is in the active/recent feed). */
+  hasPage: boolean;
+  /** Left out by hand: shown so it can be put back, but not counted. */
+  excluded: boolean;
+}
+
+const HOME_COLS = `id, list_price AS listPrice, full_address AS address, subdivision AS community, city,
+  days_on_market AS daysOnMarket, beds, baths, sqft, lot_sqft AS lotSqft, year_built AS yearBuilt,
+  garage_spaces AS garageSpaces, parking_features AS parking, basement, lot_features AS lotFeatures,
+  architectural_style AS style, lat, lng`;
+
+/**
+ * Every home a report counts: the sales in the same twelve months the match
+ * summary covers, and what is for sale now. Homes left out by hand are listed
+ * too, marked, so they can be put back.
+ */
+export function matchedHomes(scope: Scope, cls: ClassFilter, months = 12, endPeriod = shiftPeriod(currentPeriod(), -1), limit = 500): {
+  homes: MatchedHome[];
+  truncated: boolean;
+} {
+  const excluded = new Set(scope.filters?.excludeIds ?? []);
+  const open: Scope = { ...scope, filters: scope.filters ? { ...scope.filters, excludeIds: undefined } : undefined };
+  const where = `${scopeWhere(open)} AND ${classWhere(cls)}`;
+  const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;
+  const end = periodBounds(endPeriod).end;
+  const sold = sqlite
+    .prepare(
+      `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate,
+              EXISTS (SELECT 1 FROM mls_listings l WHERE l.id = mls_history.id) AS hasPage
+         FROM mls_history
+        WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE} AND ${where}
+        ORDER BY close_date DESC
+        LIMIT ${limit + 1}`,
+    )
+    .all(params(open, cls, { start, end })) as any[];
+  const active = sqlite
+    .prepare(
+      `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, 1 AS hasPage
+         FROM mls_listings
+        WHERE status = 'Active' AND ${where}
+        ORDER BY list_price DESC
+        LIMIT ${limit + 1}`,
+    )
+    .all(params(open, cls)) as any[];
+  const shape = (r: any, status: MatchedHome["status"]): MatchedHome => ({
+    ...r,
+    status,
+    hasPage: !!r.hasPage,
+    excluded: excluded.has(r.id),
+  });
+  return {
+    homes: [...active.slice(0, limit).map((r) => shape(r, "active")), ...sold.slice(0, limit).map((r) => shape(r, "sold"))],
+    truncated: sold.length > limit || active.length > limit,
+  };
 }
 
 // ---- One month --------------------------------------------------------------

@@ -278,15 +278,42 @@ function header(d: ReportData, page: number): string {
   // A filtered report says what's in it on every page: the title moves up
   // and the filters run underneath, inside the same band.
   const filtered = !!d.filterLine;
-  const ty = filtered ? 164 : 171;
+  // Long filter lines shrink, then wrap to two lines at a " · ", so nothing
+  // runs off the page.
+  const avail = W - 2 * M;
+  const capsWidth = (str: string, size: number) => str.length * size * (0.66 + 0.15);
+  let filterLines: string[] = [];
+  let filterSize = 8;
+  if (filtered) {
+    const line = d.filterLine!;
+    if (capsWidth(line, 8) <= avail) filterLines = [line];
+    else if (capsWidth(line, 6.5) <= avail) [filterLines, filterSize] = [[line], 6.5];
+    else {
+      filterSize = 6.5;
+      const bits = line.split(" · ");
+      let first = "";
+      let i = 0;
+      for (; i < bits.length; i++) {
+        const next = first ? `${first} · ${bits[i]}` : bits[i];
+        if (capsWidth(next, filterSize) > avail && first) break;
+        first = next;
+      }
+      let second = bits.slice(i).join(" · ");
+      while (second && capsWidth(second, filterSize) > avail) second = `${second.slice(0, -4).trimEnd()}…`;
+      filterLines = second ? [first, second] : [first];
+    }
+  }
+  const ty = filtered ? (filterLines.length > 1 ? 160 : 164) : 171;
   const titleSize = filtered && textWidth(d.title, 18) > 420 ? 15 : 18;
   parts.push(text(M, ty, d.title, { size: titleSize, family: FONT_SERIF, weight: 600, fill: SURFACE }));
   const tw = textWidth(d.title, titleSize) * 1.05;
   parts.push(text(M + tw + 14, ty - 1, `· ${d.subtitle}`, { size: 10, weight: 700, tracking: 2, fill: GOLD, upper: true }));
   if (filtered) {
-    parts.push(text(M, 179, d.filterLine!, { size: 8, weight: 700, tracking: 1.2, fill: GOLD, upper: true }));
+    filterLines.forEach((l, i) =>
+      parts.push(text(M, filterLines.length > 1 ? 173 + i * 9 : 179, l, { size: filterSize, weight: 700, tracking: filterSize === 8 ? 1.2 : 1, fill: GOLD, upper: true })),
+    );
   }
-  parts.push(text(W - M, filtered ? 164 : 170, `As of ${periodLong(d.period)}`, { size: 9.5, weight: 700, tracking: 2.5, fill: SURFACE, anchor: "end", upper: true }));
+  parts.push(text(W - M, filtered ? ty : 170, `As of ${periodLong(d.period)}`, { size: 9.5, weight: 700, tracking: 2.5, fill: SURFACE, anchor: "end", upper: true }));
 
   return parts.join("\n");
 }
@@ -581,7 +608,7 @@ export function renderPage1(d: ReportData): string {
     const km = Number.isInteger(r.km) ? r.km : r.km.toFixed(1).replace(/\.0$/, "");
     parts.push(scopeGlyph(y, r.label, `${d.subtitle} · ${km} km radius`, "radius"));
   } else {
-    parts.push(scopeGlyph(y, d.title, d.subtitle, d.scope.kind === "city" ? "city" : d.scope.kind === "district" ? "district" : "community"));
+    parts.push(scopeGlyph(y, d.title, d.subtitle, d.scope.kind === "city" ? "city" : d.scope.kind === "district" || d.scope.kind === "communities" ? "district" : "community"));
   }
   parts.push(annualColumns({ x: CHART_X, y: y + 34, w: CHART_W, h: 180 }, d.communityYears));
 

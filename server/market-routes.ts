@@ -16,7 +16,7 @@ import {
   renderInfographic,
   sameMonthLastYear,
 } from "./market-report";
-import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, series, type ClassFilter } from "./market-stats";
+import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, matchedHomes, series, type ClassFilter } from "./market-stats";
 import { FEATURES, GARAGE_LABEL, describeFilters } from "./report-filters";
 import { findPlaces } from "./report-places";
 import { askReadiness, interpretCriteria } from "./report-ask";
@@ -84,7 +84,7 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     const city = req.query.city ? String(req.query.city).trim() : undefined;
     const end = req.query.end ? String(req.query.end) : undefined;
 
-    if (!(SCOPE_KINDS as readonly string[]).includes(kind) || kind === "radius") return res.status(400).json({ message: "kind must be city, subdivision or district" });
+    if (!(SCOPE_KINDS as readonly string[]).includes(kind) || kind === "radius" || kind === "communities") return res.status(400).json({ message: "kind must be city, subdivision or district" });
     if (!name) return res.status(400).json({ message: "name is required" });
     if (cls !== "all" && !(PROPERTY_CLASSES as readonly string[]).includes(cls)) {
       return res.status(400).json({ message: `cls must be one of ${[...PROPERTY_CLASSES, "all"].join(", ")}` });
@@ -145,6 +145,13 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
       title: parsed.name,
       filterLine: describeFilters(parsed.filters).join(" · ") || null,
     });
+  });
+
+  /** The homes a report counts, to check one by one and leave out the wrong ones. */
+  app.get("/api/admin/market/reports/homes", requireAuth, (req, res) => {
+    const parsed = parseReportRequest(req.query as Record<string, unknown>);
+    if ("error" in parsed) return res.status(400).json({ message: parsed.error });
+    res.json(matchedHomes(scopeFor(parsed), parsed.cls));
   });
 
   /** The monthly set. */

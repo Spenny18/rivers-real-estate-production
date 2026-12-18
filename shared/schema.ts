@@ -209,6 +209,7 @@ export const mlsListings = sqliteTable("mls_listings", {
   lotSize: text("lot_size"),
   yearBuilt: integer("year_built"),
   parking: text("parking"),
+  lotSqft: integer("lot_sqft"), // LotSizeSquareFeet (or acres × 43,560)
   garageSpaces: integer("garage_spaces"),
   // ---- structured Pillar 9 fields (populated lazily; multi-value stored as
   // raw RETS string with separators preserved, matched with LIKE at query time) ----
@@ -499,6 +500,7 @@ export const mlsHistory = sqliteTable("mls_history", {
   // What custom market reports filter on (triple garage, walkout, …). Same
   // column names and raw RETS strings as mls_listings, so one WHERE clause
   // reads both tables.
+  lotSqft: integer("lot_sqft"),
   garageSpaces: integer("garage_spaces"),
   parkingFeatures: text("parking_features"),
   basement: text("basement"),

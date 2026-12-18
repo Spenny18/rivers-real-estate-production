@@ -247,6 +247,7 @@ sqlite.exec(`
     lot_size TEXT,
     year_built INTEGER,
     parking TEXT,
+    lot_sqft INTEGER,
     garage_spaces INTEGER,
     list_date TEXT,
     days_on_market INTEGER,
@@ -379,6 +380,7 @@ sqlite.exec(`
     baths REAL,
     sqft INTEGER,
     year_built INTEGER,
+    lot_sqft INTEGER,
     garage_spaces INTEGER,
     parking_features TEXT,
     basement TEXT,
@@ -1349,6 +1351,7 @@ try {
       ["exclusions", "TEXT"],
       ["zoning", "TEXT"],
       ["suite", "TEXT"],
+      ["lot_sqft", "INTEGER"],
       ["legal_suite_yn", "INTEGER"],
       ["suite_location", "TEXT"],
       ["previous_price", "INTEGER"],
@@ -1582,6 +1585,7 @@ try {
     ["lot_features", "TEXT"],
     ["architectural_style", "TEXT"],
     ["suite", "TEXT"],
+    ["lot_sqft", "INTEGER"],
   ] as const) {
     if (histCols.size > 0 && !histCols.has(name)) {
       sqlite.exec(`ALTER TABLE mls_history ADD COLUMN ${name} ${type}`);
@@ -2744,14 +2748,14 @@ export class DatabaseStorage implements IStorage {
         days_on_market, property_type, property_sub_type, city, postal_code,
         subdivision, district, full_address, lat, lng, beds, baths, sqft, year_built,
         garage_spaces, parking_features, basement, basement_development, lot_features,
-        architectural_style, suite,
+        architectural_style, suite, lot_sqft,
         status_changed_at, modified_at, synced_at
       ) VALUES (
         @id, @status, @listPrice, @closePrice, @closeDate, @listDate, @offMarketDate,
         @daysOnMarket, @propertyType, @propertySubType, @city, @postalCode,
         @subdivision, @district, @fullAddress, @lat, @lng, @beds, @baths, @sqft, @yearBuilt,
         @garageSpaces, @parkingFeatures, @basement, @basementDevelopment, @lotFeatures,
-        @architecturalStyle, @suite,
+        @architecturalStyle, @suite, @lotSqft,
         @statusChangedAt, @modifiedAt, @syncedAt
       )
       ON CONFLICT(id) DO UPDATE SET
@@ -2784,6 +2788,7 @@ export class DatabaseStorage implements IStorage {
         lot_features = COALESCE(excluded.lot_features, mls_history.lot_features),
         architectural_style = COALESCE(excluded.architectural_style, mls_history.architectural_style),
         suite = COALESCE(excluded.suite, mls_history.suite),
+        lot_sqft = COALESCE(excluded.lot_sqft, mls_history.lot_sqft),
         status_changed_at = excluded.status_changed_at,
         modified_at = excluded.modified_at,
         synced_at = excluded.synced_at
@@ -2813,6 +2818,7 @@ export class DatabaseStorage implements IStorage {
           sqft: r.sqft ?? null,
           yearBuilt: r.yearBuilt ?? null,
           garageSpaces: r.garageSpaces ?? null,
+          lotSqft: r.lotSqft ?? null,
           parkingFeatures: r.parkingFeatures ?? null,
           basement: r.basement ?? null,
           basementDevelopment: r.basementDevelopment ?? null,
@@ -2836,7 +2842,7 @@ export class DatabaseStorage implements IStorage {
    * history backfill instead. Returns how many rows gained something.
    */
   fillHistoryFeaturesFromListings(): number {
-    const cols = ["garage_spaces", "parking_features", "basement", "basement_development", "lot_features", "architectural_style", "suite"];
+    const cols = ["garage_spaces", "parking_features", "basement", "basement_development", "lot_features", "architectural_style", "suite", "lot_sqft"];
     const set = cols.map((c) => `${c} = COALESCE(mls_history.${c}, l.${c})`).join(", ");
     const missing = cols.map((c) => `mls_history.${c} IS NULL`).join(" OR ");
     const has = cols.map((c) => `l.${c} IS NOT NULL`).join(" OR ");
