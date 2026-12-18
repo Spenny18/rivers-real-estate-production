@@ -50,6 +50,11 @@ export interface ReportFilters {
   excludeIds?: string[];
   /** Close matches put in by hand: in the place, but short of a criterion. */
   includeIds?: string[];
+  /**
+   * Count homes whose match score (matchCriteria) is at least this, 50–99,
+   * instead of only those meeting every criterion. Unset means 100.
+   */
+  minScore?: number;
 }
 
 // ---- The feature catalogue --------------------------------------------------
@@ -308,6 +313,11 @@ export function parseFilters(raw: unknown): ReportFilters | null | { error: stri
     if (ids.some((id) => !/^[A-Za-z0-9_-]{1,24}$/.test(id))) return { error: `${k} holds an invalid listing id` };
     if (ids.length) f[k] = ids.sort();
   }
+  const ms = num(o.minScore);
+  if (ms != null && ms < 100) {
+    if (!Number.isInteger(ms) || ms < 50) return { error: "minimum match must be a whole number from 50 to 100" };
+    f.minScore = ms;
+  }
   // A home both added and left out is left out.
   if (f.includeIds && f.excludeIds) {
     const out = new Set(f.excludeIds);
@@ -324,7 +334,7 @@ function round(n: number, dp: number): number {
 
 export function isEmpty(f: ReportFilters | null | undefined): boolean {
   if (!f) return true;
-  return !f.radius && !f.communities?.length && f.priceMin == null && f.priceMax == null && f.bedsMin == null && f.bathsMin == null && f.lotSqftMin == null && f.lotSqftMax == null && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length && !f.excludeIds?.length && !f.includeIds?.length;
+  return !f.radius && !f.communities?.length && f.priceMin == null && f.priceMax == null && f.bedsMin == null && f.bathsMin == null && f.lotSqftMin == null && f.lotSqftMax == null && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length && !f.excludeIds?.length && !f.includeIds?.length && f.minScore == null;
 }
 
 /** The same filters without the place (circle or communities) — for the city comparison line. */
@@ -351,6 +361,7 @@ export function filtersKey(f: ReportFilters | null | undefined): string {
     ...(f!.bathsMin != null ? { ba: f!.bathsMin } : {}),
     ...(f!.excludeIds?.length ? { e: f!.excludeIds } : {}),
     ...(f!.includeIds?.length ? { i: f!.includeIds } : {}),
+    ...(f!.minScore != null ? { m: f!.minScore } : {}),
     ...(f!.lotSqftMin != null || f!.lotSqftMax != null ? { l: [f!.lotSqftMin ?? null, f!.lotSqftMax ?? null] } : {}),
     y: [f!.yearMin ?? null, f!.yearMax ?? null],
     s: [f!.sqftMin ?? null, f!.sqftMax ?? null],
@@ -405,6 +416,7 @@ export function describeFilters(f: ReportFilters | null | undefined, opts: { inc
   else if (f.lotSqftMax != null) out.push(`Lot under ${fmt(f.lotSqftMax)} sq ft`);
   if (f.garageMin != null) out.push(GARAGE_LABEL[f.garageMin] ?? `${f.garageMin}+ car garage`);
   for (const k of f.features ?? []) out.push(FEATURE_BY_KEY.get(k)!.label);
+  if (f.minScore != null && out.length) out.push(`Homes matching ${f.minScore}%+ of these`);
   return out;
 }
 
@@ -481,7 +493,11 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
       .join(", ");
   const all = place.map((p) => `(${p})`);
   if (parts.length) {
-    const criteria = parts.map((p) => `(${p})`).join(" AND ");
+    const graded = f!.minScore != null ? matchCriteria(f) : [];
+    // With a minimum match, a home counts when its score reaches it, not only when it meets every criterion.
+    const criteria = graded.length
+      ? `(${pointsSql(graded.map((c) => `(${c.sql})`))}) >= ${(f!.minScore! / 100) * graded.length - 1e-9}`
+      : parts.map((p) => `(${p})`).join(" AND ");
     // A close match added by hand counts although it misses a criterion.
     all.push(f!.includeIds?.length ? `((${criteria}) OR id IN (${idList(f!.includeIds, "f_i")}))` : criteria);
   }
@@ -580,6 +596,13 @@ export function matchCriteria(f: ReportFilters | null | undefined): Criterion[] 
     out.push({ key: k, label: d.label, sql });
   }
   return out;
+}
+
+/** SQL summing the points of graded expressions (each giving 'y' | '~' | '?' | 'n'). */
+export function pointsSql(grades: string[]): string {
+  if (!grades.length) return "0";
+  const w = (g: Grade) => GRADE_POINTS[g].toFixed(1);
+  return grades.map((g) => `(CASE ${g} WHEN 'y' THEN ${w("y")} WHEN '~' THEN ${w("~")} WHEN '?' THEN ${w("?")} ELSE 0 END)`).join(" + ");
 }
 
 /** 0–100 from a string of grades, one character per criterion. No criteria: 100. */

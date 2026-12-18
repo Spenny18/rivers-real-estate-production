@@ -65,6 +65,8 @@ const num = (n: number | null, suffix = "") => (n == null ? "—" : `${n.toLocal
 const dateText = (d: string | null) =>
   d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" }) : "—";
 
+const MIN_SCORES = [100, 95, 90, 85, 80, 75, 70, 60, 50];
+
 type SortKey = "match" | "price" | "date" | "beds" | "sqft" | "built" | "lot";
 
 const sortValue: Record<SortKey, (h: MatchedHome) => number> = {
@@ -89,6 +91,8 @@ export function ReportHomes({
   query,
   excluded,
   included,
+  minScore,
+  onMinScore,
   onToggle,
   onInclude,
   onKeepAll,
@@ -100,6 +104,9 @@ export function ReportHomes({
   query: string;
   excluded: string[];
   included: string[];
+  /** Homes scoring at least this count in the report (100 = every criterion). */
+  minScore: number;
+  onMinScore: (n: number) => void;
   onToggle: (id: string, keep: boolean) => void;
   /** Tick a close match into the report, or take it back out. */
   onInclude: (id: string, add: boolean) => void;
@@ -205,14 +212,31 @@ export function ReportHomes({
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 pb-2 text-xs text-muted-foreground">
                 {criteria.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-foreground">
+                    Count homes matching at least
+                    <select
+                      value={minScore}
+                      onChange={(e) => onMinScore(Number(e.target.value))}
+                      className="h-7 rounded-sm border border-border bg-background px-1.5 text-xs"
+                      data-testid="select-min-score"
+                    >
+                      {MIN_SCORES.map((n) => (
+                        <option key={n} value={n}>
+                          {n === 100 ? "100% (every criterion)" : `${n}%`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {criteria.length > 0 && (
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground" data-testid="toggle-close-matches">
                     <Checkbox checked={showClose} onCheckedChange={(on) => setShowClose(!!on)} disabled={closeCount === 0} />
-                    Show close matches ({closeCount} more scoring 50% or better)
+                    Show close matches ({closeCount} more scoring 50% or better{minScore < 100 ? `, under ${minScore}%` : ""})
                   </label>
                 )}
                 {criteria.length > 0 && (
                   <span>
-                    {fitting(all)} meet every criterion
+                    {fitting(all)} {minScore < 100 ? `reach ${minScore}%` : "meet every criterion"}
                   </span>
                 )}
                 <button

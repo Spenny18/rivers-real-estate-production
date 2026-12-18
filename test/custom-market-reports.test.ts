@@ -375,3 +375,18 @@ test("every home in the place gets a match score, and close matches can be added
   assert.equal(matchScore(""), 100);
   assert.equal(matchScore("yn"), 50);
 });
+
+test("a minimum match score counts every home that reaches it", () => {
+  const base = { communities: ["West Springs", "Springbank Hill"], bedsMin: 4, lotSqftMin: 6000, priceMax: 2_000_000 };
+  const scope = (minScore?: number) => ({ kind: "communities" as const, name: "Upper West Side", city: "Okotoks", filters: { ...base, minScore } });
+  // Scores: $1.8M 100, $2.1M 87, $1.2M 53.
+  assert.equal(monthStats(scope(), "detached", lastMonth).sales, 1);
+  assert.equal(monthStats(scope(85), "detached", lastMonth).sales, 2);
+  assert.equal(monthStats(scope(50), "detached", lastMonth).sales, 3);
+  const homes = matchedHomes(scope(85), "detached", undefined, undefined, undefined, { close: true }).homes;
+  assert.deepEqual(homes.map((h) => [h.score, h.fits]), [[100, true], [87, true], [53, false]]);
+  assert.ok(describeFilters(scope(85).filters).includes("Homes matching 85%+ of these"));
+  assert.notEqual(filtersKey(scope(85).filters), filtersKey(scope(80).filters));
+  assert.equal((parseFilters({ minScore: 100, bedsMin: 3 }) as any).minScore, undefined);
+  assert.ok("error" in (parseFilters({ minScore: 30 }) as any));
+});
