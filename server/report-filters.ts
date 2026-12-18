@@ -64,7 +64,11 @@ export interface FeatureDef {
   /** The columns it reads; a sale with all of them empty has no data for it. */
   columns: string[];
   sql: string;
+  /** "map": read from the City of Calgary lot check (lot-checks.ts), not the MLS® listing. */
+  source?: "map";
 }
+
+const lotCheck = (cond: string) => `id IN (SELECT id FROM lot_checks WHERE status = 'ok' AND ${cond})`;
 
 export const FEATURES: FeatureDef[] = [
   {
@@ -127,6 +131,12 @@ export const FEATURES: FeatureDef[] = [
     columns: ["architectural_style"],
     sql: anyLike("architectural_style", ["%2 storey%", "%two storey%", "%2 story%"]),
   },
+  // Checked on the City's map rather than taken from the listing: agents get
+  // these wrong. Only homes in Calgary that have been checked can match.
+  { key: "map_backs_green", label: "Backs onto green space (City map)", columns: [], sql: lotCheck("backs_green = 1"), source: "map" },
+  { key: "map_corner_lot", label: "Corner lot (City map)", columns: [], sql: lotCheck("corner_lot = 1"), source: "map" },
+  { key: "map_cul_de_sac", label: "Cul-de-sac (City map)", columns: [], sql: lotCheck("cul_de_sac = 1"), source: "map" },
+  { key: "map_not_busy", label: "Not on a busy road (City map)", columns: [], sql: lotCheck("busy_road = 0"), source: "map" },
   {
     key: "heated_garage",
     label: "Heated garage",
@@ -466,6 +476,20 @@ export function featureDataSql(f: ReportFilters | null | undefined): string | nu
     cols.add("parking_features");
   }
   for (const k of f.features ?? []) for (const c of FEATURE_BY_KEY.get(k)!.columns) cols.add(c);
+  // Map features have their own coverage line (mapDataSql).
   if (cols.size === 0) return null;
   return `(${Array.from(cols).map((c) => `${c} IS NOT NULL`).join(" OR ")})`;
+}
+
+/** The filters use City-map features. */
+export function usesMap(f: ReportFilters | null | undefined): boolean {
+  return !!f?.features?.some((k) => FEATURE_BY_KEY.get(k)?.source === "map");
+}
+
+/** The same filters without the City-map features: the homes that need checking. */
+export function withoutMap(f: ReportFilters | null | undefined): ReportFilters | undefined {
+  if (!f) return undefined;
+  const features = (f.features ?? []).filter((k) => FEATURE_BY_KEY.get(k)?.source !== "map");
+  const rest = { ...f, features: features.length ? features : undefined };
+  return isEmpty(rest) ? undefined : rest;
 }

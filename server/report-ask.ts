@@ -95,7 +95,7 @@ Fields:
 - yearMin / yearMax: year built range. "built in the 2000s" = 2000–2009; "a 10-year period around 2010" = 2005–2015; "newer than 2015" = yearMin 2016.
 - sqftMin / sqftMax: above-grade living area in square feet (convert square metres).
 - garageMin: garage stalls at least. single = 1, double = 2, triple = 3, four-car or quad = 4.
-- features: any of ${FEATURES.map((f) => `${f.key} (${f.label})`).join(", ")}.
+- features: any of ${FEATURES.map((f) => `${f.key} (${f.label})`).join(", ")}. For backing onto a park or green space, a corner lot, a cul-de-sac, or not being on a busy road, use the map_ keys (checked on the City of Calgary map); use backs_green, corner_lot or cul_de_sac only when the description says "listed as" or the area is outside Calgary.
 - unapplied: each part of the description that none of these fields can express ("renovated kitchen", a feature not in the list), in a few of the user's words, so the agent knows it was not applied.`;
 
 export function askReadiness(): { ok: boolean; reason?: string } {

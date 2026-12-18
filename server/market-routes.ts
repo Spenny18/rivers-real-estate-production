@@ -17,7 +17,8 @@ import {
   sameMonthLastYear,
 } from "./market-report";
 import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, matchedHomes, series, type ClassFilter } from "./market-stats";
-import { FEATURES, GARAGE_LABEL, describeFilters } from "./report-filters";
+import { FEATURES, GARAGE_LABEL, describeFilters, withoutMap } from "./report-filters";
+import { checkProgress, enqueueChecks } from "./lot-checks";
 import { findPlaces } from "./report-places";
 import { askReadiness, interpretCriteria } from "./report-ask";
 import { buildReportData, defaultReportPeriod } from "./market-report-render";
@@ -105,7 +106,7 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
   /** What the custom-filter panel offers: feature checkboxes and garage sizes. */
   app.get("/api/admin/market/reports/filter-options", requireAuth, (_req, res) => {
     res.json({
-      features: FEATURES.map((f) => ({ key: f.key, label: f.label })),
+      features: FEATURES.map((f) => ({ key: f.key, label: f.label, source: f.source ?? "mls" })),
       garage: Object.entries(GARAGE_LABEL).map(([min, label]) => ({ min: Number(min), label })),
     });
   });
@@ -152,6 +153,24 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     const parsed = parseReportRequest(req.query as Record<string, unknown>);
     if ("error" in parsed) return res.status(400).json({ message: parsed.error });
     res.json(matchedHomes(scopeFor(parsed), parsed.cls));
+  });
+
+  /**
+   * Check the homes of a report on the City of Calgary map (lot-checks.ts):
+   * every home that passes the other filters, so the map filters can then
+   * pick from them. Runs in the background; GET reports progress.
+   */
+  app.post("/api/admin/market/reports/map-check", requireAuth, (req, res) => {
+    const parsed = parseReportRequest(req.body ?? {});
+    if ("error" in parsed) return res.status(400).json({ message: parsed.error });
+    const loose = { ...scopeFor(parsed), filters: withoutMap(parsed.filters) };
+    const { homes } = matchedHomes(loose, parsed.cls);
+    const queued = enqueueChecks(homes.map((h) => ({ id: h.id, lat: h.lat, lng: h.lng })));
+    res.json({ queued, homes: homes.length, progress: checkProgress() });
+  });
+
+  app.get("/api/admin/market/reports/map-check", requireAuth, (_req, res) => {
+    res.json(checkProgress());
   });
 
   /** The monthly set. */

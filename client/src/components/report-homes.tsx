@@ -33,6 +33,22 @@ export interface MatchedHome {
   lng: number | null;
   hasPage: boolean;
   excluded: boolean;
+  map: {
+    status: "ok" | "no_parcel" | "outside" | "error";
+    backsGreen: boolean;
+    greenName: string | null;
+    busyRoad: boolean;
+    busyName: string | null;
+    cornerLot: boolean;
+    culDeSac: boolean;
+    frontStreet: string | null;
+  } | null;
+}
+
+/** Short badges for what the City map shows about the lot. */
+function mapBadges(m: MatchedHome["map"]): string[] {
+  if (!m || m.status !== "ok") return [];
+  return [m.backsGreen && "Backs onto green", m.cornerLot && "Corner", m.culDeSac && "Cul-de-sac", m.busyRoad && "Busy road"].filter(Boolean) as string[];
 }
 
 const money = (n: number | null) => (n == null ? "—" : `$${n.toLocaleString()}`);
@@ -45,12 +61,18 @@ export function ReportHomes({
   excluded,
   onToggle,
   onKeepAll,
+  onMapCheck,
+  mapChecking,
+  mapProgress,
 }: {
   /** The report request without the homes left out, so ticking doesn't refetch. */
   query: string;
   excluded: string[];
   onToggle: (id: string, keep: boolean) => void;
   onKeepAll: () => void;
+  onMapCheck: () => void;
+  mapChecking: boolean;
+  mapProgress: string | null;
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -107,6 +129,16 @@ export function ReportHomes({
                     </button>
                   ))}
                 </span>
+                <button
+                  type="button"
+                  onClick={onMapCheck}
+                  disabled={mapChecking}
+                  className="inline-flex items-center gap-1 underline hover:text-foreground disabled:no-underline disabled:opacity-70"
+                  data-testid="button-map-check"
+                >
+                  {mapChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <MapPin className="w-3 h-3" />}
+                  {mapChecking ? `Checking on the City map${mapProgress ? ` ${mapProgress}` : ""}…` : "Check these homes on the City map"}
+                </button>
                 {excluded.length > 0 && (
                   <button type="button" onClick={onKeepAll} className="underline hover:text-foreground" data-testid="button-keep-all">
                     Put all back
@@ -130,6 +162,7 @@ export function ReportHomes({
                         <th className="px-2 py-1.5 text-right">Sq ft</th>
                         <th className="px-2 py-1.5 text-right">Built</th>
                         <th className="px-2 py-1.5 text-right">Lot sq ft</th>
+                        <th className="px-2 py-1.5">City map</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -209,11 +242,28 @@ function HomeRow({
         <td className="px-2 py-1.5 text-right tabular-nums">{num(h.sqft)}</td>
         <td className="px-2 py-1.5 text-right tabular-nums">{h.yearBuilt ?? "—"}</td>
         <td className="px-2 py-1.5 text-right tabular-nums">{num(h.lotSqft)}</td>
+        <td className="px-2 py-1.5 text-[11px]">
+          {h.map == null ? (
+            <span className="text-muted-foreground">—</span>
+          ) : h.map.status === "outside" ? (
+            <span className="text-muted-foreground">Outside Calgary</span>
+          ) : h.map.status !== "ok" ? (
+            <span className="text-muted-foreground">{h.map.status === "no_parcel" ? "No lot found" : "Not reached"}</span>
+          ) : mapBadges(h.map).length ? (
+            <span className="flex flex-wrap gap-1">
+              {mapBadges(h.map).map((b) => (
+                <span key={b} className={`rounded-sm px-1.5 py-px ${b === "Busy road" ? "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" : "bg-secondary"}`}>{b}</span>
+              ))}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Nothing special</span>
+          )}
+        </td>
       </tr>
       {isOpen && (
         <tr className="border-b border-border bg-secondary/40" data-testid={`details-home-${h.id}`}>
           <td />
-          <td colSpan={9} className="px-2 py-3">
+          <td colSpan={10} className="px-2 py-3">
             <div className="flex gap-4">
               {photoOk && (
                 <img
@@ -230,7 +280,21 @@ function HomeRow({
                 <Detail label="Style" value={h.style} />
                 <Detail label="Garage" value={[h.garageSpaces ? `${h.garageSpaces} stalls` : null, h.parking].filter(Boolean).join(" · ") || null} />
                 <Detail label="Basement" value={h.basement} />
-                <Detail label="Lot" value={h.lotFeatures} />
+                <Detail label="Lot (as listed)" value={h.lotFeatures} />
+                {h.map?.status === "ok" && (
+                  <Detail
+                    label="Lot (City map)"
+                    value={[
+                      h.map.frontStreet ? `On ${titleCase(h.map.frontStreet)}` : null,
+                      h.map.backsGreen ? `backs onto ${h.map.greenName ? titleCase(h.map.greenName) : "green space"}` : null,
+                      h.map.cornerLot ? "corner lot" : null,
+                      h.map.culDeSac ? "cul-de-sac" : null,
+                      h.map.busyRoad ? `along ${h.map.busyName ? titleCase(h.map.busyName) : "a busy road"}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                )}
                 <div className="flex gap-3 pt-1 sm:col-span-2">
                   {h.hasPage && (
                     <a href={`/mls/${encodeURIComponent(h.id)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline">
@@ -260,3 +324,5 @@ function Detail({ label, value }: { label: string; value: string | null }) {
     </div>
   );
 }
+
+const titleCase = (t: string) => t.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()).replace(/\b(Sw|Se|Nw|Ne)\b/g, (q) => q.toUpperCase());
