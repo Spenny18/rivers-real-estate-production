@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { RadiusPicker, type Centre } from "@/components/radius-picker";
 import { ReportHomes } from "@/components/report-homes";
+import { ReportInsights } from "@/components/report-insights";
 import {
   Select,
   SelectContent,
@@ -885,6 +886,8 @@ function MarketReportsPage({ mode }: { mode: "community" | "custom" }) {
                 mapProgress={mapRunning && mapProgress.data ? `${mapProgress.data.done} of ${mapProgress.data.total}` : null}
               />
             )}
+
+            {custom && query && <ReportInsights query={query.replace(/&period=[^&]*/, "")} />}
 
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <Button
