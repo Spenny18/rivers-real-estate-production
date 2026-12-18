@@ -42,6 +42,7 @@ interface Filters {
   lotSqftMin?: number;
   lotSqftMax?: number;
   excludeIds?: string[];
+  includeIds?: string[];
   yearMin?: number;
   yearMax?: number;
   sqftMin?: number;
@@ -96,6 +97,7 @@ function describe(f: Filters | null | undefined, featureLabel: (k: string) => st
   else if (f.lotSqftMin != null) out.push(`lot ${f.lotSqftMin.toLocaleString()}+ sq ft`);
   else if (f.lotSqftMax != null) out.push(`lot under ${f.lotSqftMax.toLocaleString()} sq ft`);
   for (const key of f.features ?? []) out.push(featureLabel(key));
+  if (f.includeIds?.length) out.push(`${f.includeIds.length} close ${f.includeIds.length === 1 ? "match" : "matches"} added`);
   if (f.excludeIds?.length) out.push(`${f.excludeIds.length} left out`);
   return out.join(" · ");
 }
@@ -236,6 +238,8 @@ export default function AdminMarketReportsPage() {
   const [areaName, setAreaName] = useState("");
   /** Homes unticked in the list below. */
   const [excluded, setExcluded] = useState<string[]>([]);
+  /** Close matches ticked into the report by hand. */
+  const [included, setIncluded] = useState<string[]>([]);
   const multi = kind === "subdivision" && picked.length > 1;
   const reqKind: Kind = multi ? "communities" : kind;
   const pickedCities = Array.from(new Set(picked.map((p) => p.city ?? "")));
@@ -261,13 +265,14 @@ export default function AdminMarketReportsPage() {
     if (garageMin) f.garageMin = garageMin;
     if (features.length) f.features = features;
     if (excluded.length) f.excludeIds = [...excluded].sort();
+    if (included.length) f.includeIds = [...included].sort();
     const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Filters;
     return Object.keys(clean).length ? clean : null;
-  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded]);
+  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded, included]);
   const filtersJson = filters ? JSON.stringify(filters) : "";
   const addCommunity = (n: string, c: string | null) =>
     setPicked((cur) => (cur.some((p) => p.name.toLowerCase() === n.toLowerCase()) ? cur : [...cur, { name: n, city: c }]));
-  const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length].filter(Boolean).length;
+  const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length, included.length].filter(Boolean).length;
 
   const clearFilters = () => {
     setYearMin("");
@@ -282,7 +287,7 @@ export default function AdminMarketReportsPage() {
     setBathsMin("");
     setLotMin("");
     setLotMax("");
-    setExcluded([]);
+    setExcluded([]); setIncluded([]);
     setReading(null);
   };
 
@@ -325,7 +330,7 @@ export default function AdminMarketReportsPage() {
       setBathsMin(f.bathsMin ? String(f.bathsMin) : "");
       setLotMin(f.lotSqftMin ? String(f.lotSqftMin) : "");
       setLotMax(f.lotSqftMax ? String(f.lotSqftMax) : "");
-      setExcluded([]);
+      setExcluded([]); setIncluded([]);
       setShowFilters(true);
       setReading({ notes: d.notes, unapplied: d.unapplied });
     },
@@ -353,9 +358,10 @@ export default function AdminMarketReportsPage() {
   const requestFor = (json: string) =>
     `kind=${reqKind}&name=${encodeURIComponent(reqName)}${reqCity ? `&city=${encodeURIComponent(reqCity)}` : ""}&cls=${cls}&period=${period}${json ? `&filters=${encodeURIComponent(json)}` : ""}`;
   const query = scopeReady && period ? requestFor(filtersJson) : null;
-  // The list of homes ignores what was left out, so unticking doesn't reload it.
-  const homesFilters = filters ? (({ excludeIds: _x, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
-  const homesQuery = scopeReady && period ? requestFor(homesFilters).replace(/&period=[^&]*/, "") : null;
+  // The list of homes ignores what was left out or added, so ticking doesn't
+  // reload it. It always brings the close matches; the list decides whether to show them.
+  const homesFilters = filters ? (({ excludeIds: _x, includeIds: _i, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
+  const homesQuery = scopeReady && period ? `${requestFor(homesFilters).replace(/&period=[^&]*/, "")}&close=1` : null;
   // How many sales fit, before anything is rendered. Only worth asking once
   // filters narrow the scope.
   const matchQuery = query && filters ? query.replace(/&period=[^&]*/, "") : null;
@@ -523,7 +529,7 @@ export default function AdminMarketReportsPage() {
             <div className="grid gap-4 lg:grid-cols-[210px_1fr_180px_190px]">
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">Scope</label>
-                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
+                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setIncluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="subdivision">Community</SelectItem>
@@ -842,8 +848,10 @@ export default function AdminMarketReportsPage() {
               <ReportHomes
                 query={homesQuery}
                 excluded={excluded}
+                included={included}
                 onToggle={(id, keep) => setExcluded((cur) => (keep ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
-                onKeepAll={() => setExcluded([])}
+                onInclude={(id, add) => setIncluded((cur) => (add ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)))}
+                onKeepAll={() => { setExcluded([]); setIncluded([]); }}
                 onMapCheck={() => startMapCheck.mutate()}
                 mapChecking={mapRunning || startMapCheck.isPending}
                 mapProgress={mapRunning && mapProgress.data ? `${mapProgress.data.done} of ${mapProgress.data.total}` : null}

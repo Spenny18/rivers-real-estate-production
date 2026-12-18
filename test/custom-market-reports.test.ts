@@ -12,7 +12,7 @@ process.env.DB_PATH = path.join(dir, "test.db");
 
 const { storage, sqlite } = await import("../server/storage");
 const { monthStats, matchSummary, matchedHomes, currentPeriod, shiftPeriod, annualMedians } = await import("../server/market-stats");
-const { parseFilters, filtersKey, describeFilters, distanceKm, filterSql } = await import("../server/report-filters");
+const { parseFilters, filtersKey, describeFilters, distanceKm, filterSql, matchScore, withoutPlace } = await import("../server/report-filters");
 const { parseReportRequest, storedName, displayName, addPreset, listPresets } = await import("../server/market-report-store");
 const { normalizeHistoryRow } = await import("../server/rets-history-sync");
 const { findPlaces } = await import("../server/report-places");
@@ -328,4 +328,50 @@ test("lot size comes from square feet, or acres when that's all the feed gives",
   const ac = normalizeHistoryRow({ ListingId: "L2", StandardStatus: "Closed", LotSizeAcres: "0.25" } as any);
   assert.equal(ac?.lotSqft, 10_890);
   assert.equal(sq?.lotSqft, 5500);
+});
+
+test("every home in the place gets a match score, and close matches can be added by hand", () => {
+  const filters = { communities: ["West Springs", "Springbank Hill"], bedsMin: 4, lotSqftMin: 6000, priceMax: 2_000_000 };
+  const scope = { kind: "communities" as const, name: "Upper West Side", city: "Okotoks", filters };
+  const exact = matchedHomes(scope, "detached");
+  assert.deepEqual(exact.criteria.map((c) => c.key), ["price", "beds", "lot"]);
+  assert.equal(exact.homes.length, 1);
+  assert.equal(exact.homes[0].soldPrice, 1_800_000);
+  assert.equal(exact.homes[0].score, 100);
+  assert.equal(exact.homes[0].grades, "yyy");
+
+  const close = matchedHomes(scope, "detached", undefined, undefined, undefined, { close: true }).homes;
+  assert.equal(close.length, 3);
+  const byPrice = new Map(close.map((h) => [h.soldPrice, h]));
+  // $2.1M is 5% over the $2M cap: a near miss on price only.
+  assert.equal(byPrice.get(2_100_000)!.grades, "~yy");
+  assert.equal(byPrice.get(2_100_000)!.score, 87);
+  assert.equal(byPrice.get(2_100_000)!.fits, false);
+  // 3 beds is one short (near); a 4,200 sq ft lot is well under 6,000.
+  assert.equal(byPrice.get(1_200_000)!.grades, "y~n");
+  assert.equal(byPrice.get(1_200_000)!.score, 53);
+  // Exact matches first, then best score.
+  assert.deepEqual(close.map((h) => h.score), [100, 87, 53]);
+  // Cougar Ridge is outside the place, whatever it scores.
+  assert.ok(!close.some((h) => h.community === "Cougar Ridge"));
+
+  // Adding the $2.1M home by hand puts it in the report.
+  const added = { ...scope, filters: { ...filters, includeIds: [byPrice.get(2_100_000)!.id] } };
+  assert.equal(monthStats(scope, "detached", lastMonth).sales, 1);
+  assert.equal(monthStats(added, "detached", lastMonth).sales, 2);
+  const listed = matchedHomes(added, "detached").homes;
+  assert.equal(listed.length, 2);
+  assert.equal(listed.find((h) => h.soldPrice === 2_100_000)!.included, true);
+  assert.notEqual(filtersKey(added.filters), filtersKey(filters));
+  // The city comparison line ignores the hand-picked homes.
+  assert.equal(withoutPlace(added.filters)?.includeIds, undefined);
+  // Left out wins over added.
+  const both = parseFilters({ includeIds: ["A1"], excludeIds: ["A1"] }) as any;
+  assert.equal(both.includeIds, undefined);
+
+  // Unknown data counts half: the listing doesn't say whether it's a walkout.
+  const walk = matchedHomes({ ...scope, filters: { communities: filters.communities, features: ["walkout"] } }, "detached", undefined, undefined, undefined, { close: true });
+  assert.ok(walk.homes.every((h) => h.grades === "?" && h.score === 50 && !h.fits));
+  assert.equal(matchScore(""), 100);
+  assert.equal(matchScore("yn"), 50);
 });

@@ -2,11 +2,14 @@
 // CMA: open any of them to check it, and untick the ones that don't belong.
 // A home left out stays listed (greyed) so it can be put back; the report
 // counts only the ticked ones.
+//
+// Every home carries a match score against the criteria. Close matches (in
+// the place, short of a criterion) can be shown too and ticked in by hand.
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ChevronDown, ChevronRight, ExternalLink, Home, Loader2, MapPin } from "lucide-react";
+import { ArrowDown, Check, ChevronDown, ChevronRight, ExternalLink, HelpCircle, Home, Loader2, MapPin, Minus, X } from "lucide-react";
 import { apiErrorMessage, apiUrl } from "@/lib/queryClient";
 
 export interface MatchedHome {
@@ -33,6 +36,12 @@ export interface MatchedHome {
   lng: number | null;
   hasPage: boolean;
   excluded: boolean;
+  fits: boolean;
+  included: boolean;
+  /** 0–100 against the criteria. */
+  score: number;
+  /** One grade per criterion: y meets, ~ just misses, ? unknown, n misses. */
+  grades: string;
   map: {
     status: "ok" | "no_parcel" | "outside" | "error";
     backsGreen: boolean;
@@ -56,19 +65,44 @@ const num = (n: number | null, suffix = "") => (n == null ? "—" : `${n.toLocal
 const dateText = (d: string | null) =>
   d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" }) : "—";
 
+type SortKey = "match" | "price" | "date" | "beds" | "sqft" | "built" | "lot";
+
+const sortValue: Record<SortKey, (h: MatchedHome) => number> = {
+  match: (h) => h.score,
+  price: (h) => (h.status === "sold" ? h.soldPrice : h.listPrice) ?? -1,
+  // For sale now sorts as the newest.
+  date: (h) => (h.status === "active" ? Infinity : h.soldDate ? Date.parse(h.soldDate) : -1),
+  beds: (h) => h.beds ?? -1,
+  sqft: (h) => h.sqft ?? -1,
+  built: (h) => h.yearBuilt ?? -1,
+  lot: (h) => h.lotSqft ?? -1,
+};
+
+/** Green at 100, amber in the 70s and 80s, grey below. */
+function scoreTone(score: number): string {
+  if (score >= 100) return "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200";
+  if (score >= 70) return "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200";
+  return "bg-secondary text-muted-foreground";
+}
+
 export function ReportHomes({
   query,
   excluded,
+  included,
   onToggle,
+  onInclude,
   onKeepAll,
   onMapCheck,
   mapChecking,
   mapProgress,
 }: {
-  /** The report request without the homes left out, so ticking doesn't refetch. */
+  /** The report request without the homes left out or added, so ticking doesn't refetch. */
   query: string;
   excluded: string[];
+  included: string[];
   onToggle: (id: string, keep: boolean) => void;
+  /** Tick a close match into the report, or take it back out. */
+  onInclude: (id: string, add: boolean) => void;
   onKeepAll: () => void;
   onMapCheck: () => void;
   mapChecking: boolean;
@@ -77,14 +111,48 @@ export function ReportHomes({
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [show, setShow] = useState<"all" | "sold" | "active">("all");
-  const homes = useQuery<{ homes: MatchedHome[]; truncated: boolean }>({ queryKey: [`/api/admin/market/reports/homes?${query}`] });
+  const [showClose, setShowClose] = useState(false);
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "match", desc: true });
+  const homes = useQuery<{ homes: MatchedHome[]; criteria: Array<{ key: string; label: string }>; truncated: boolean }>({
+    queryKey: [`/api/admin/market/reports/homes?${query}`],
+  });
   const out = useMemo(() => new Set(excluded), [excluded]);
+  const added = useMemo(() => new Set(included), [included]);
+  const criteria = homes.data?.criteria ?? [];
 
-  const list = homes.data?.homes ?? [];
+  const all = homes.data?.homes ?? [];
+  const inReport = (h: MatchedHome) => (h.fits || added.has(h.id)) && !out.has(h.id);
+  const closeCount = all.filter((h) => !h.fits).length;
+  // Close matches show when asked for, and always once ticked in.
+  const list = all.filter((h) => h.fits || showClose || added.has(h.id));
   const sold = list.filter((h) => h.status === "sold");
   const active = list.filter((h) => h.status === "active");
-  const shown = show === "sold" ? sold : show === "active" ? active : list;
-  const kept = (rows: MatchedHome[]) => rows.filter((h) => !out.has(h.id)).length;
+  const shown = useMemo(() => {
+    const rows = show === "sold" ? sold : show === "active" ? active : list;
+    const v = sortValue[sort.key];
+    // Ties keep the server's order (exact matches first, best score, newest).
+    return rows
+      .map((h, i) => ({ h, i }))
+      .sort((a, b) => (v(a.h) === v(b.h) ? a.i - b.i : (v(a.h) < v(b.h) ? -1 : 1) * (sort.desc ? -1 : 1)))
+      .map((x) => x.h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homes.data, show, showClose, sort, included]);
+  const counted = (rows: MatchedHome[]) => rows.filter(inReport).length;
+  const fitting = (rows: MatchedHome[]) => rows.filter((h) => h.fits).length;
+
+  const header = (key: SortKey, label: string, right = true) => (
+    <th className={`px-2 py-1.5 ${right ? "text-right" : ""}`}>
+      <button
+        type="button"
+        onClick={() => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: true }))}
+        className={`inline-flex items-center gap-0.5 whitespace-nowrap uppercase tracking-wide hover:text-foreground ${sort.key === key ? "text-foreground" : ""}`}
+        data-testid={`sort-${key}`}
+      >
+        {label}
+        {sort.key === key && <ArrowDown className={`w-3 h-3 ${sort.desc ? "" : "rotate-180"}`} />}
+      </button>
+    </th>
+  );
 
   return (
     <div className="mt-3 rounded-sm border border-border" data-testid="report-homes">
@@ -99,7 +167,8 @@ export function ReportHomes({
         <span className="font-medium">Homes in this report</span>
         {homes.data && (
           <span className="text-muted-foreground">
-            · {kept(sold)} of {sold.length} sold in the last 12 months · {kept(active)} of {active.length} for sale now
+            · {counted(all.filter((h) => h.status === "sold"))} sold in the last 12 months · {counted(all.filter((h) => h.status === "active"))} for sale now
+            {included.length > 0 && ` · ${included.length} close ${included.length === 1 ? "match" : "matches"} added`}
             {excluded.length > 0 && ` · ${excluded.length} left out`}
           </span>
         )}
@@ -115,7 +184,11 @@ export function ReportHomes({
           {homes.data && (
             <>
               <div className="flex flex-wrap items-center gap-3 px-4 py-2 text-xs text-muted-foreground">
-                <span>Untick a home to leave it out of the report. Click a row for its details.</span>
+                <span>
+                  {criteria.length
+                    ? "Match is how well each home fits what you asked for. Tick or untick to decide what the report counts. Click a row to see why."
+                    : "Untick a home to leave it out of the report. Click a row for its details."}
+                </span>
                 <span className="ml-auto flex gap-1">
                   {(["all", "sold", "active"] as const).map((k) => (
                     <button
@@ -129,6 +202,19 @@ export function ReportHomes({
                     </button>
                   ))}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 pb-2 text-xs text-muted-foreground">
+                {criteria.length > 0 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground" data-testid="toggle-close-matches">
+                    <Checkbox checked={showClose} onCheckedChange={(on) => setShowClose(!!on)} disabled={closeCount === 0} />
+                    Show close matches ({closeCount} more scoring 50% or better)
+                  </label>
+                )}
+                {criteria.length > 0 && (
+                  <span>
+                    {fitting(all)} meet every criterion
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={onMapCheck}
@@ -139,43 +225,52 @@ export function ReportHomes({
                   {mapChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <MapPin className="w-3 h-3" />}
                   {mapChecking ? `Checking on the City map${mapProgress ? ` ${mapProgress}` : ""}…` : "Check these homes on the City map"}
                 </button>
-                {excluded.length > 0 && (
+                {(excluded.length > 0 || included.length > 0) && (
                   <button type="button" onClick={onKeepAll} className="underline hover:text-foreground" data-testid="button-keep-all">
-                    Put all back
+                    Undo my picks
                   </button>
                 )}
               </div>
               {shown.length === 0 ? (
-                <div className="px-4 pb-3 text-sm text-muted-foreground">No homes match.</div>
+                <div className="px-4 pb-3 text-sm text-muted-foreground">
+                  No homes match.{!showClose && closeCount > 0 && " Tick “Show close matches” to see the near misses."}
+                </div>
               ) : (
                 <div className="max-h-[520px] overflow-y-auto">
                   <table className="w-full text-[13px]">
                     <thead className="sticky top-0 bg-background text-left text-[11px] uppercase tracking-wide text-muted-foreground">
                       <tr className="border-b border-border">
                         <th className="w-10 px-3 py-1.5">Keep</th>
+                        {criteria.length > 0 && header("match", "Match", false)}
                         <th className="px-2 py-1.5">Address</th>
                         <th className="px-2 py-1.5">Community</th>
-                        <th className="px-2 py-1.5 text-right">Price</th>
-                        <th className="px-2 py-1.5">Date</th>
-                        <th className="px-2 py-1.5 text-right">Beds</th>
+                        {header("price", "Price")}
+                        {header("date", "Date", false)}
+                        {header("beds", "Beds")}
                         <th className="px-2 py-1.5 text-right">Baths</th>
-                        <th className="px-2 py-1.5 text-right">Sq ft</th>
-                        <th className="px-2 py-1.5 text-right">Built</th>
-                        <th className="px-2 py-1.5 text-right">Lot sq ft</th>
+                        {header("sqft", "Sq ft")}
+                        {header("built", "Built")}
+                        {header("lot", "Lot sq ft")}
                         <th className="px-2 py-1.5">City map</th>
                       </tr>
                     </thead>
                     <tbody>
                       {shown.map((h) => {
-                        const isOut = out.has(h.id);
                         const isOpen = expanded === h.id;
                         return (
                           <HomeRow
                             key={h.id}
                             home={h}
-                            isOut={isOut}
+                            criteria={criteria}
+                            kept={inReport(h)}
                             isOpen={isOpen}
-                            onToggle={(keep) => onToggle(h.id, keep)}
+                            onToggle={(keep) => {
+                              if (h.fits) onToggle(h.id, keep);
+                              else {
+                                onInclude(h.id, keep);
+                                if (keep) onToggle(h.id, true);
+                              }
+                            }}
                             onOpen={() => setExpanded(isOpen ? null : h.id)}
                           />
                         );
@@ -185,7 +280,7 @@ export function ReportHomes({
                 </div>
               )}
               {homes.data.truncated && (
-                <div className="px-4 py-2 text-xs text-muted-foreground">Showing the first 500 of each. Narrow the filters to see every home.</div>
+                <div className="px-4 py-2 text-xs text-muted-foreground">Showing the best 500 of each. Narrow the filters to see every home.</div>
               )}
             </>
           )}
@@ -195,15 +290,24 @@ export function ReportHomes({
   );
 }
 
+const GRADE: Record<string, { icon: typeof Check; word: string; tone: string }> = {
+  y: { icon: Check, word: "Meets", tone: "text-emerald-700 dark:text-emerald-400" },
+  "~": { icon: Minus, word: "Just misses", tone: "text-amber-700 dark:text-amber-400" },
+  "?": { icon: HelpCircle, word: "Unknown", tone: "text-muted-foreground" },
+  n: { icon: X, word: "Misses", tone: "text-red-700 dark:text-red-400" },
+};
+
 function HomeRow({
   home: h,
-  isOut,
+  criteria,
+  kept,
   isOpen,
   onToggle,
   onOpen,
 }: {
   home: MatchedHome;
-  isOut: boolean;
+  criteria: Array<{ key: string; label: string }>;
+  kept: boolean;
   isOpen: boolean;
   onToggle: (keep: boolean) => void;
   onOpen: () => void;
@@ -219,13 +323,22 @@ function HomeRow({
   return (
     <>
       <tr
-        className={`cursor-pointer border-b border-border hover:bg-secondary/60 ${isOut ? "text-muted-foreground line-through decoration-muted-foreground/50" : ""}`}
+        className={`cursor-pointer border-b border-border hover:bg-secondary/60 ${
+          !kept ? (h.fits ? "text-muted-foreground line-through decoration-muted-foreground/50" : "text-muted-foreground") : ""
+        }`}
         onClick={onOpen}
         data-testid={`row-home-${h.id}`}
       >
         <td className="px-3 py-1.5" onClick={(e) => e.stopPropagation()}>
-          <Checkbox checked={!isOut} onCheckedChange={(on) => onToggle(!!on)} aria-label={`Keep ${h.address ?? h.id}`} data-testid={`checkbox-home-${h.id}`} />
+          <Checkbox checked={kept} onCheckedChange={(on) => onToggle(!!on)} aria-label={`Keep ${h.address ?? h.id}`} data-testid={`checkbox-home-${h.id}`} />
         </td>
+        {criteria.length > 0 && (
+          <td className="px-2 py-1.5">
+            <span className={`inline-block min-w-[3rem] rounded-sm px-1.5 py-px text-center text-[12px] font-medium tabular-nums ${scoreTone(h.score)}`} data-testid={`score-${h.id}`}>
+              {h.score}%
+            </span>
+          </td>
+        )}
         <td className="px-2 py-1.5">
           <span className="font-medium">{h.address ?? h.id}</span>
           <span
@@ -263,7 +376,23 @@ function HomeRow({
       {isOpen && (
         <tr className="border-b border-border bg-secondary/40" data-testid={`details-home-${h.id}`}>
           <td />
-          <td colSpan={10} className="px-2 py-3">
+          <td colSpan={criteria.length ? 11 : 10} className="px-2 py-3">
+            {criteria.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-[13px]" data-testid={`criteria-${h.id}`}>
+                <span className="font-medium">{h.score}% match:</span>
+                {criteria.map((c, i) => {
+                  const g = GRADE[h.grades[i] ?? "n"] ?? GRADE.n;
+                  const Icon = g.icon;
+                  return (
+                    <span key={c.key} className={`inline-flex items-center gap-1 ${g.tone}`} title={g.word}>
+                      <Icon className="w-3.5 h-3.5" />
+                      {c.label}
+                      {h.grades[i] !== "y" && <span className="text-muted-foreground">({g.word.toLowerCase()})</span>}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             <div className="flex gap-4">
               {photoOk && (
                 <img

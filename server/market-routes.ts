@@ -152,7 +152,8 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
   app.get("/api/admin/market/reports/homes", requireAuth, (req, res) => {
     const parsed = parseReportRequest(req.query as Record<string, unknown>);
     if ("error" in parsed) return res.status(400).json({ message: parsed.error });
-    res.json(matchedHomes(scopeFor(parsed), parsed.cls));
+    const close = req.query.close === "1" || req.query.close === "true";
+    res.json(matchedHomes(scopeFor(parsed), parsed.cls, undefined, undefined, undefined, { close }));
   });
 
   /**
