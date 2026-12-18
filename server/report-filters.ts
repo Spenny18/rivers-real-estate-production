@@ -132,17 +132,22 @@ export const FEATURES: FeatureDef[] = [
 
 const FEATURE_BY_KEY = new Map(FEATURES.map((f) => [f.key, f]));
 
-/** "Triple Garage Attached" counts as three stalls when GarageSpaces is blank. */
+/**
+ * "Triple Garage Attached" counts as three stalls when GarageSpaces is blank.
+ * Only affirmative garage values count: "Double Carport" is not a double
+ * garage and "No Garage" is not a garage. The feed's four-plus value is
+ * "Quad or More Attached/Detached", which carries no "garage" word.
+ */
 const GARAGE_WORDS: Array<[number, string[]]> = [
   [4, ["%quad%"]],
-  [3, ["%triple%", "%quad%"]],
-  [2, ["%double%", "%triple%", "%quad%"]],
-  [1, ["%garage%"]],
+  [3, ["%triple garage%", "%quad%"]],
+  [2, ["%double garage%", "%triple garage%", "%quad%"]],
+  [1, ["%garage%", "%quad%"]],
 ];
 
 function garageSql(min: number): string {
   const words = GARAGE_WORDS.find(([n]) => n === Math.min(4, min))![1];
-  return `(COALESCE(garage_spaces, 0) >= ${min} OR ${anyLike("parking_features", words)})`;
+  return `(COALESCE(garage_spaces, 0) >= ${min} OR (${anyLike("parking_features", words)} AND ${low("parking_features")} NOT LIKE '%no garage%'))`;
 }
 
 export const GARAGE_LABEL: Record<number, string> = {

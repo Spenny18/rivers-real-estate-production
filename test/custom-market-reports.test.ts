@@ -37,7 +37,7 @@ function sale(o: Record<string, any>) {
     daysOnMarket: 20,
     propertyType: "Residential",
     propertySubType: "Detached",
-    city: "Calgary",
+    city: o.city ?? "Calgary",
     subdivision: o.subdivision ?? "Aspen Woods",
     fullAddress: o.address ?? `${n} Aspen Ridge Way SW`,
     lat: o.lat ?? CENTRE.lat,
@@ -90,6 +90,19 @@ test("a triple garage counts from the stall count or the parking description", (
   assert.equal(monthStats(scope, "detached", lastMonth).sales, 2);
   const dbl = { kind: "subdivision" as const, name: "Aspen Woods", filters: { garageMin: 2 } };
   assert.equal(monthStats(dbl, "detached", lastMonth).sales, 4);
+});
+
+test("'No Garage' and a double carport don't count as garages", () => {
+  storage.upsertMlsHistory([
+    sale({ price: 700_000, subdivision: "Carport Park", city: "Airdrie", lat: 51.29, lng: -114.01, parking: "No Garage,Parking Pad" }),
+    sale({ price: 710_000, subdivision: "Carport Park", city: "Airdrie", lat: 51.29, lng: -114.01, parking: "Double Carport" }),
+    sale({ price: 720_000, subdivision: "Carport Park", city: "Airdrie", lat: 51.29, lng: -114.01, parking: "Double Garage Attached" }),
+    sale({ price: 730_000, subdivision: "Carport Park", city: "Airdrie", lat: 51.29, lng: -114.01, parking: "Quad or More Attached" }),
+  ]);
+  const at = (min: number) => monthStats({ kind: "subdivision", name: "Carport Park", filters: { garageMin: min } }, "detached", lastMonth).sales;
+  assert.equal(at(1), 2);
+  assert.equal(at(2), 2);
+  assert.equal(at(4), 1);
 });
 
 test("walkout and finished basement match the feed's values, not 'Unfinished'", () => {
@@ -240,11 +253,11 @@ test("a plain-words reading becomes a draft of the form", () => {
 
   const community = draftFromReading({
     propertyClass: "detached", area: { type: "community", place: "aspen woods", km: null },
-    yearMin: 2015, yearMax: 2005, sqftMin: null, sqftMax: null, garageMin: 3, features: [], unapplied: [],
+    yearMin: 2015, yearMax: 2005, sqftMin: 2500, sqftMax: 3500, garageMin: 3, features: [], unapplied: [],
   });
   assert.equal(community.kind, "subdivision");
   assert.equal(community.name, "Aspen Woods");
-  // The backwards years are dropped and reported; the garage survives.
-  assert.deepEqual(community.filters, { garageMin: 3 });
+  // The backwards years are dropped and reported; size and garage survive.
+  assert.deepEqual(community.filters, { sqftMin: 2500, sqftMax: 3500, garageMin: 3 });
   assert.ok(community.unapplied.some((u) => /after/.test(u)));
 });

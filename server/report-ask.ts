@@ -166,24 +166,23 @@ export function draftFromReading(r: Reading): Draft {
     }
   }
 
-  const parsed = parseFilters({
-    radius,
-    yearMin: r.yearMin,
-    yearMax: r.yearMax,
-    sqftMin: r.sqftMin,
-    sqftMax: r.sqftMax,
-    garageMin: r.garageMin == null ? null : Math.min(4, Math.max(1, Math.round(r.garageMin))),
-    features: (r.features ?? []).filter((k) => FEATURES.some((f) => f.key === k)),
-  });
-  let filters: ReportFilters | null = null;
-  if (parsed && "error" in parsed) {
-    // One bad value (a year range backwards) shouldn't lose the rest; drop it and say so.
-    unapplied.push(parsed.error);
-    const retry = parseFilters({ radius, garageMin: r.garageMin, features: r.features });
-    filters = retry && !("error" in retry) ? retry : null;
-  } else {
-    filters = parsed;
+  // Each group is validated on its own, so one bad value (a year range
+  // written backwards) drops only that group, and says so.
+  const garage = r.garageMin == null ? null : Math.min(4, Math.max(1, Math.round(r.garageMin)));
+  const groups: Array<Record<string, unknown>> = [
+    { radius },
+    { yearMin: r.yearMin, yearMax: r.yearMax },
+    { sqftMin: r.sqftMin, sqftMax: r.sqftMax },
+    { garageMin: garage },
+    { features: (r.features ?? []).filter((k) => FEATURES.some((f) => f.key === k)) },
+  ];
+  const merged: ReportFilters = {};
+  for (const g of groups) {
+    const one = parseFilters(g);
+    if (one && "error" in one) unapplied.push(one.error);
+    else if (one) Object.assign(merged, one);
   }
+  const filters: ReportFilters | null = Object.keys(merged).length ? merged : null;
 
   const cls = r.propertyClass && (r.propertyClass === "all" || (PROPERTY_CLASSES as readonly string[]).includes(r.propertyClass)) ? r.propertyClass : null;
   return { kind, name, city, cls, filters, notes, unapplied };
