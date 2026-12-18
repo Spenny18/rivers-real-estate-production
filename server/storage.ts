@@ -780,6 +780,22 @@ sqlite.exec(`
 
   -- The community reports generated every month: which scope and property
   -- class (the "monthly set"), and what was produced for each period.
+  -- Map checks for custom reports (server/lot-checks.ts): the home's lot from
+  -- City of Calgary open data, and what touches it. One row per listing id.
+  CREATE TABLE IF NOT EXISTS lot_checks (
+    id TEXT PRIMARY KEY,           -- MLS listing id (mls_history / mls_listings)
+    status TEXT NOT NULL,          -- ok | no_parcel | outside | error
+    parcel_address TEXT,
+    backs_green INTEGER,
+    green_name TEXT,
+    busy_road INTEGER,
+    busy_name TEXT,
+    corner_lot INTEGER,
+    cul_de_sac INTEGER,
+    front_street TEXT,
+    error TEXT,
+    checked_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS market_report_presets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,            -- city | subdivision

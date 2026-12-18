@@ -48,6 +48,8 @@ export interface ReportFilters {
   features?: string[];
   /** Homes taken out by hand from the list of matches (MLS® listing ids). */
   excludeIds?: string[];
+  /** Close matches put in by hand: in the place, but short of a criterion. */
+  includeIds?: string[];
 }
 
 // ---- The feature catalogue --------------------------------------------------
@@ -64,7 +66,11 @@ export interface FeatureDef {
   /** The columns it reads; a sale with all of them empty has no data for it. */
   columns: string[];
   sql: string;
+  /** "map": read from the City of Calgary lot check (lot-checks.ts), not the MLS® listing. */
+  source?: "map";
 }
+
+const lotCheck = (cond: string) => `id IN (SELECT id FROM lot_checks WHERE status = 'ok' AND ${cond})`;
 
 export const FEATURES: FeatureDef[] = [
   {
@@ -127,6 +133,12 @@ export const FEATURES: FeatureDef[] = [
     columns: ["architectural_style"],
     sql: anyLike("architectural_style", ["%2 storey%", "%two storey%", "%2 story%"]),
   },
+  // Checked on the City's map rather than taken from the listing: agents get
+  // these wrong. Only homes in Calgary that have been checked can match.
+  { key: "map_backs_green", label: "Backs onto green space (City map)", columns: [], sql: lotCheck("backs_green = 1"), source: "map" },
+  { key: "map_corner_lot", label: "Corner lot (City map)", columns: [], sql: lotCheck("corner_lot = 1"), source: "map" },
+  { key: "map_cul_de_sac", label: "Cul-de-sac (City map)", columns: [], sql: lotCheck("cul_de_sac = 1"), source: "map" },
+  { key: "map_not_busy", label: "Not on a busy road (City map)", columns: [], sql: lotCheck("busy_road = 0"), source: "map" },
   {
     key: "heated_garage",
     label: "Heated garage",
@@ -285,12 +297,22 @@ export function parseFilters(raw: unknown): ReportFilters | null | { error: stri
     // Catalogue order, so the same set always describes and hashes the same.
     if (keys.length) f.features = FEATURES.map((d) => d.key).filter((k) => keys.includes(k));
   }
-  if (o.excludeIds != null) {
-    if (!Array.isArray(o.excludeIds)) return { error: "excludeIds must be a list" };
-    const ids = Array.from(new Set(o.excludeIds.map((x: unknown) => String(x).trim()).filter(Boolean))) as string[];
-    if (ids.length > 500) return { error: "at most 500 homes can be left out" };
-    if (ids.some((id) => !/^[A-Za-z0-9_-]{1,24}$/.test(id))) return { error: "excludeIds holds an invalid listing id" };
-    if (ids.length) f.excludeIds = ids.sort();
+  for (const [k, what] of [
+    ["excludeIds", "left out"],
+    ["includeIds", "added"],
+  ] as const) {
+    if (o[k] == null) continue;
+    if (!Array.isArray(o[k])) return { error: `${k} must be a list` };
+    const ids = Array.from(new Set(o[k].map((x: unknown) => String(x).trim()).filter(Boolean))) as string[];
+    if (ids.length > 500) return { error: `at most 500 homes can be ${what}` };
+    if (ids.some((id) => !/^[A-Za-z0-9_-]{1,24}$/.test(id))) return { error: `${k} holds an invalid listing id` };
+    if (ids.length) f[k] = ids.sort();
+  }
+  // A home both added and left out is left out.
+  if (f.includeIds && f.excludeIds) {
+    const out = new Set(f.excludeIds);
+    f.includeIds = f.includeIds.filter((id) => !out.has(id));
+    if (!f.includeIds.length) delete f.includeIds;
   }
   return isEmpty(f) ? null : f;
 }
@@ -302,13 +324,14 @@ function round(n: number, dp: number): number {
 
 export function isEmpty(f: ReportFilters | null | undefined): boolean {
   if (!f) return true;
-  return !f.radius && !f.communities?.length && f.priceMin == null && f.priceMax == null && f.bedsMin == null && f.bathsMin == null && f.lotSqftMin == null && f.lotSqftMax == null && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length && !f.excludeIds?.length;
+  return !f.radius && !f.communities?.length && f.priceMin == null && f.priceMax == null && f.bedsMin == null && f.bathsMin == null && f.lotSqftMin == null && f.lotSqftMax == null && f.yearMin == null && f.yearMax == null && f.sqftMin == null && f.sqftMax == null && f.garageMin == null && !f.features?.length && !f.excludeIds?.length && !f.includeIds?.length;
 }
 
 /** The same filters without the place (circle or communities) — for the city comparison line. */
 export function withoutPlace(f: ReportFilters | null | undefined): ReportFilters | undefined {
   if (!f) return undefined;
-  const { radius: _r, communities: _c, ...rest } = f;
+  // Homes added by hand were picked for the place, so they go with it.
+  const { radius: _r, communities: _c, includeIds: _i, ...rest } = f;
   return isEmpty(rest) ? undefined : rest;
 }
 
@@ -327,6 +350,7 @@ export function filtersKey(f: ReportFilters | null | undefined): string {
     ...(f!.bedsMin != null ? { b: f!.bedsMin } : {}),
     ...(f!.bathsMin != null ? { ba: f!.bathsMin } : {}),
     ...(f!.excludeIds?.length ? { e: f!.excludeIds } : {}),
+    ...(f!.includeIds?.length ? { i: f!.includeIds } : {}),
     ...(f!.lotSqftMin != null || f!.lotSqftMax != null ? { l: [f!.lotSqftMin ?? null, f!.lotSqftMax ?? null] } : {}),
     y: [f!.yearMin ?? null, f!.yearMax ?? null],
     s: [f!.sqftMin ?? null, f!.sqftMax ?? null],
@@ -392,6 +416,7 @@ export function describeFilters(f: ReportFilters | null | undefined, opts: { inc
  */
 export function filterSql(f: ReportFilters | null | undefined): { sql: string; params: Record<string, unknown> } {
   if (isEmpty(f)) return { sql: "", params: {} };
+  const place: string[] = [];
   const parts: string[] = [];
   const params: Record<string, unknown> = {};
   if (f!.radius) {
@@ -407,7 +432,7 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
       f_lngMin: lng - dLng,
       f_lngMax: lng + dLng,
     });
-    parts.push(
+    place.push(
       `lat BETWEEN @f_latMin AND @f_latMax AND lng BETWEEN @f_lngMin AND @f_lngMax AND report_distance_km(lat, lng, @f_lat, @f_lng) <= @f_km`,
     );
   }
@@ -416,7 +441,7 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
       params[`f_c${i}`] = c.toLowerCase();
       return `@f_c${i}`;
     });
-    parts.push(`lower(subdivision) IN (${names.join(", ")})`);
+    place.push(`lower(subdivision) IN (${names.join(", ")})`);
   }
   const range = (col: string, key: string, op: ">=" | "<=", v: number | undefined) => {
     if (v == null) return;
@@ -447,14 +472,21 @@ export function filterSql(f: ReportFilters | null | undefined): { sql: string; p
   }
   if (f!.garageMin != null) parts.push(garageSql(f!.garageMin));
   for (const k of f!.features ?? []) parts.push(FEATURE_BY_KEY.get(k)!.sql);
-  if (f!.excludeIds?.length) {
-    const ids = f!.excludeIds.map((id, i) => {
-      params[`f_x${i}`] = id;
-      return `@f_x${i}`;
-    });
-    parts.push(`id NOT IN (${ids.join(", ")})`);
+  const idList = (ids: string[], prefix: string) =>
+    ids
+      .map((id, i) => {
+        params[`${prefix}${i}`] = id;
+        return `@${prefix}${i}`;
+      })
+      .join(", ");
+  const all = place.map((p) => `(${p})`);
+  if (parts.length) {
+    const criteria = parts.map((p) => `(${p})`).join(" AND ");
+    // A close match added by hand counts although it misses a criterion.
+    all.push(f!.includeIds?.length ? `((${criteria}) OR id IN (${idList(f!.includeIds, "f_i")}))` : criteria);
   }
-  return { sql: parts.map((p) => `(${p})`).join(" AND "), params };
+  if (f!.excludeIds?.length) all.push(`(id NOT IN (${idList(f!.excludeIds, "f_x")}))`);
+  return { sql: all.join(" AND "), params };
 }
 
 /** SQL that is true when a row has any data at all for the feature filters in use. */
@@ -466,6 +498,100 @@ export function featureDataSql(f: ReportFilters | null | undefined): string | nu
     cols.add("parking_features");
   }
   for (const k of f.features ?? []) for (const c of FEATURE_BY_KEY.get(k)!.columns) cols.add(c);
+  // Map features have their own coverage line (mapDataSql).
   if (cols.size === 0) return null;
   return `(${Array.from(cols).map((c) => `${c} IS NOT NULL`).join(" OR ")})`;
+}
+
+/** The filters use City-map features. */
+export function usesMap(f: ReportFilters | null | undefined): boolean {
+  return !!f?.features?.some((k) => FEATURE_BY_KEY.get(k)?.source === "map");
+}
+
+/** The same filters without the City-map features: the homes that need checking. */
+export function withoutMap(f: ReportFilters | null | undefined): ReportFilters | undefined {
+  if (!f) return undefined;
+  const features = (f.features ?? []).filter((k) => FEATURE_BY_KEY.get(k)?.source !== "map");
+  const rest = { ...f, features: features.length ? features : undefined };
+  return isEmpty(rest) ? undefined : rest;
+}
+
+// ---- Match scores -----------------------------------------------------------
+//
+// How well each home in the place fits the criteria, so close calls can be
+// seen and sorted rather than silently dropped. Each criterion grades a home:
+//   y  meets it (exactly the test filterSql applies)
+//   ~  just misses it (a little under the size, a year or two off, one bed short)
+//   ?  the listing doesn't say, or the City map hasn't been checked
+//   n  doesn't meet it
+// The match score is the average of the grades, so a home meeting every
+// criterion is 100% and only those homes are in the report unless added by hand.
+
+export type Grade = "y" | "~" | "?" | "n";
+export const GRADE_POINTS: Record<Grade, number> = { y: 1, "~": 0.6, "?": 0.5, n: 0 };
+
+export interface Criterion {
+  key: string;
+  label: string;
+  /** SQL giving the home's grade, 'y' | '~' | '?' | 'n'. Numbers are inlined. */
+  sql: string;
+}
+
+const lit = (n: number) => String(Number(n));
+
+/** Grade a numeric column against a range, with a band either side that counts as a near miss. */
+function rangeGrade(col: string, min: number | undefined, max: number | undefined, near: (v: number, side: "min" | "max") => number): string {
+  const conds = (lo: number | undefined, hi: number | undefined) =>
+    [lo != null ? `${col} >= ${lit(lo)}` : null, hi != null ? `${col} <= ${lit(hi)}` : null].filter(Boolean).join(" AND ");
+  const nearLo = min != null ? near(min, "min") : undefined;
+  const nearHi = max != null ? near(max, "max") : undefined;
+  return `CASE WHEN ${col} IS NULL OR ${col} <= 0 THEN '?' WHEN ${conds(min, max)} THEN 'y' WHEN ${conds(nearLo, nearHi)} THEN '~' ELSE 'n' END`;
+}
+
+const pct = (frac: number) => (v: number, side: "min" | "max") => (side === "min" ? v * (1 - frac) : v * (1 + frac));
+const plus = (d: number) => (v: number, side: "min" | "max") => (side === "min" ? v - d : v + d);
+
+/** The criteria a home is graded on: every filter except the place and the hand-picked homes. */
+export function matchCriteria(f: ReportFilters | null | undefined): Criterion[] {
+  if (!f) return [];
+  const out: Criterion[] = [];
+  const one = (key: string, sub: ReportFilters, sql: string) => out.push({ key, label: describeFilters(sub)[0] ?? key, sql });
+  if (f.priceMin != null || f.priceMax != null) one("price", { priceMin: f.priceMin, priceMax: f.priceMax }, rangeGrade("list_price", f.priceMin, f.priceMax, pct(0.1)));
+  if (f.bedsMin != null) one("beds", { bedsMin: f.bedsMin }, rangeGrade("beds", f.bedsMin, undefined, plus(1)));
+  if (f.bathsMin != null) one("baths", { bathsMin: f.bathsMin }, rangeGrade("baths", f.bathsMin, undefined, plus(0.5)));
+  if (f.yearMin != null || f.yearMax != null) one("year", { yearMin: f.yearMin, yearMax: f.yearMax }, rangeGrade("year_built", f.yearMin, f.yearMax, plus(3)));
+  if (f.sqftMin != null || f.sqftMax != null) one("sqft", { sqftMin: f.sqftMin, sqftMax: f.sqftMax }, rangeGrade("sqft", f.sqftMin, f.sqftMax, pct(0.1)));
+  if (f.lotSqftMin != null || f.lotSqftMax != null)
+    one("lot", { lotSqftMin: f.lotSqftMin, lotSqftMax: f.lotSqftMax }, rangeGrade("lot_sqft", f.lotSqftMin, f.lotSqftMax, pct(0.15)));
+  if (f.garageMin != null) {
+    const near = f.garageMin > 1 ? `WHEN ${garageSql(f.garageMin - 1)} THEN '~' ` : "";
+    one(
+      "garage",
+      { garageMin: f.garageMin },
+      `CASE WHEN ${garageSql(f.garageMin)} THEN 'y' WHEN garage_spaces IS NULL AND ${low("parking_features")} = '' THEN '?' ${near}ELSE 'n' END`,
+    );
+  }
+  for (const k of f.features ?? []) {
+    const d = FEATURE_BY_KEY.get(k)!;
+    const sql =
+      d.source === "map"
+        ? `CASE WHEN ${d.sql} THEN 'y' WHEN id IN (SELECT id FROM lot_checks WHERE status = 'ok') THEN 'n' ELSE '?' END`
+        : `CASE WHEN ${d.sql} THEN 'y' WHEN ${d.columns.map((c) => `${low(c)} = ''`).join(" AND ")} THEN '?' ELSE 'n' END`;
+    out.push({ key: k, label: d.label, sql });
+  }
+  return out;
+}
+
+/** 0–100 from a string of grades, one character per criterion. No criteria: 100. */
+export function matchScore(grades: string): number {
+  if (!grades.length) return 100;
+  let pts = 0;
+  for (const g of grades) pts += GRADE_POINTS[g as Grade] ?? 0;
+  return Math.round((pts / grades.length) * 100);
+}
+
+/** The place part of the filters alone: the pool a match score is worked out over. */
+export function placeOnly(f: ReportFilters | null | undefined): ReportFilters | undefined {
+  if (!f || (!f.radius && !f.communities?.length)) return undefined;
+  return { radius: f.radius, communities: f.communities };
 }

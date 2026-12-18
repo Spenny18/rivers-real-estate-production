@@ -42,6 +42,7 @@ interface Filters {
   lotSqftMin?: number;
   lotSqftMax?: number;
   excludeIds?: string[];
+  includeIds?: string[];
   yearMin?: number;
   yearMax?: number;
   sqftMin?: number;
@@ -50,7 +51,7 @@ interface Filters {
   features?: string[];
 }
 interface FilterOptions {
-  features: Array<{ key: string; label: string }>;
+  features: Array<{ key: string; label: string; source?: "mls" | "map" }>;
   garage: Array<{ min: number; label: string }>;
 }
 interface Match {
@@ -59,6 +60,7 @@ interface Match {
   medianSoldPrice: number | null;
   active: number;
   featureData: { known: number; total: number } | null;
+  mapData: { checked: number; outside: number; total: number } | null;
   title: string;
   filterLine: string | null;
 }
@@ -95,6 +97,7 @@ function describe(f: Filters | null | undefined, featureLabel: (k: string) => st
   else if (f.lotSqftMin != null) out.push(`lot ${f.lotSqftMin.toLocaleString()}+ sq ft`);
   else if (f.lotSqftMax != null) out.push(`lot under ${f.lotSqftMax.toLocaleString()} sq ft`);
   for (const key of f.features ?? []) out.push(featureLabel(key));
+  if (f.includeIds?.length) out.push(`${f.includeIds.length} close ${f.includeIds.length === 1 ? "match" : "matches"} added`);
   if (f.excludeIds?.length) out.push(`${f.excludeIds.length} left out`);
   return out.join(" · ");
 }
@@ -235,6 +238,8 @@ export default function AdminMarketReportsPage() {
   const [areaName, setAreaName] = useState("");
   /** Homes unticked in the list below. */
   const [excluded, setExcluded] = useState<string[]>([]);
+  /** Close matches ticked into the report by hand. */
+  const [included, setIncluded] = useState<string[]>([]);
   const multi = kind === "subdivision" && picked.length > 1;
   const reqKind: Kind = multi ? "communities" : kind;
   const pickedCities = Array.from(new Set(picked.map((p) => p.city ?? "")));
@@ -260,13 +265,14 @@ export default function AdminMarketReportsPage() {
     if (garageMin) f.garageMin = garageMin;
     if (features.length) f.features = features;
     if (excluded.length) f.excludeIds = [...excluded].sort();
+    if (included.length) f.includeIds = [...included].sort();
     const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Filters;
     return Object.keys(clean).length ? clean : null;
-  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded]);
+  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded, included]);
   const filtersJson = filters ? JSON.stringify(filters) : "";
   const addCommunity = (n: string, c: string | null) =>
     setPicked((cur) => (cur.some((p) => p.name.toLowerCase() === n.toLowerCase()) ? cur : [...cur, { name: n, city: c }]));
-  const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length].filter(Boolean).length;
+  const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length, included.length].filter(Boolean).length;
 
   const clearFilters = () => {
     setYearMin("");
@@ -281,7 +287,7 @@ export default function AdminMarketReportsPage() {
     setBathsMin("");
     setLotMin("");
     setLotMax("");
-    setExcluded([]);
+    setExcluded([]); setIncluded([]);
     setReading(null);
   };
 
@@ -324,7 +330,7 @@ export default function AdminMarketReportsPage() {
       setBathsMin(f.bathsMin ? String(f.bathsMin) : "");
       setLotMin(f.lotSqftMin ? String(f.lotSqftMin) : "");
       setLotMax(f.lotSqftMax ? String(f.lotSqftMax) : "");
-      setExcluded([]);
+      setExcluded([]); setIncluded([]);
       setShowFilters(true);
       setReading({ notes: d.notes, unapplied: d.unapplied });
     },
@@ -352,13 +358,55 @@ export default function AdminMarketReportsPage() {
   const requestFor = (json: string) =>
     `kind=${reqKind}&name=${encodeURIComponent(reqName)}${reqCity ? `&city=${encodeURIComponent(reqCity)}` : ""}&cls=${cls}&period=${period}${json ? `&filters=${encodeURIComponent(json)}` : ""}`;
   const query = scopeReady && period ? requestFor(filtersJson) : null;
-  // The list of homes ignores what was left out, so unticking doesn't reload it.
-  const homesFilters = filters ? (({ excludeIds: _x, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
-  const homesQuery = scopeReady && period ? requestFor(homesFilters).replace(/&period=[^&]*/, "") : null;
+  // The list of homes ignores what was left out or added, so ticking doesn't
+  // reload it. It always brings the close matches; the list decides whether to show them.
+  const homesFilters = filters ? (({ excludeIds: _x, includeIds: _i, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
+  const homesQuery = scopeReady && period ? `${requestFor(homesFilters).replace(/&period=[^&]*/, "")}&close=1` : null;
   // How many sales fit, before anything is rendered. Only worth asking once
   // filters narrow the scope.
   const matchQuery = query && filters ? query.replace(/&period=[^&]*/, "") : null;
   const match = useQuery<Match>({ queryKey: [`/api/admin/market/reports/match?${matchQuery}`], enabled: !!matchQuery });
+
+  // ---- City-map checks ----
+  // Map filters can only pick from homes that have been checked, so as soon as
+  // one is ticked the homes passing the other filters are sent to be checked.
+  const usesMapFilter = features.some((k) => k.startsWith("map_"));
+  const looseBody = useMemo(() => {
+    if (!scopeReady) return null;
+    const f = filters ? { ...filters, features: filters.features?.filter((k) => !k.startsWith("map_")) } : null;
+    if (f && !f.features?.length) delete f.features;
+    return { kind: reqKind, name: reqName, city: reqCity, cls, filters: f && Object.keys(f).length ? f : null };
+  }, [scopeReady, filters, reqKind, reqName, reqCity, cls]);
+  const [mapWatching, setMapWatching] = useState(false);
+  const mapProgress = useQuery<{ running: boolean; total: number; done: number; failed: number; lastError: string | null }>({
+    queryKey: ["/api/admin/market/reports/map-check"],
+    enabled: mapWatching,
+    refetchInterval: (q) => (q.state.data?.running === false ? false : 2000),
+  });
+  const startMapCheck = useMutation({
+    mutationFn: async () => {
+      const r = await apiRequest("POST", "/api/admin/market/reports/map-check", looseBody);
+      return (await r.json()) as { queued: number; homes: number };
+    },
+    onSuccess: () => {
+      setMapWatching(true);
+      qc.invalidateQueries({ queryKey: ["/api/admin/market/reports/map-check"] });
+    },
+    onError: (e) => toast({ title: "Couldn't check the map", description: apiErrorMessage(e), variant: "destructive" }),
+  });
+  const looseKey = looseBody ? JSON.stringify(looseBody) : "";
+  useEffect(() => {
+    if (usesMapFilter && looseKey) startMapCheck.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usesMapFilter, looseKey]);
+  // When a run finishes, the counts and the list change.
+  const mapRunning = !!mapProgress.data?.running;
+  useEffect(() => {
+    if (mapWatching && mapProgress.data && !mapProgress.data.running) {
+      qc.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === "string" && /\/api\/admin\/market\/reports\/(match|homes)\?/.test(q.queryKey[0] as string) });
+      setMapWatching(false);
+    }
+  }, [mapWatching, mapProgress.data, qc]);
   const page1 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=1` : null);
   const page2 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=2` : null);
   const page3 = useAuthedImage(previewKey ? `/api/admin/market/reports/preview?${previewKey}&page=3` : null);
@@ -481,7 +529,7 @@ export default function AdminMarketReportsPage() {
             <div className="grid gap-4 lg:grid-cols-[210px_1fr_180px_190px]">
               <div>
                 <label className="eyebrow text-muted-foreground block mb-1.5">Scope</label>
-                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
+                <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setIncluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="subdivision">Community</SelectItem>
@@ -718,9 +766,28 @@ export default function AdminMarketReportsPage() {
                   </div>
 
                   <div>
-                    <label className="eyebrow text-muted-foreground block mb-1.5">Must have</label>
+                    <label className="eyebrow text-muted-foreground block mb-1.5">Checked on the City of Calgary map</label>
                     <div className="flex flex-wrap gap-x-5 gap-y-2">
-                      {(filterOptions.data?.features ?? []).map((f) => (
+                      {(filterOptions.data?.features ?? []).filter((f) => f.source === "map").map((f) => (
+                        <label key={f.key} className="flex items-center gap-2 text-sm cursor-pointer">
+                          <Checkbox
+                            checked={features.includes(f.key)}
+                            onCheckedChange={(on) => setFeatures((cur) => (on ? [...cur, f.key] : cur.filter((k) => k !== f.key)))}
+                            data-testid={`checkbox-feature-${f.key}`}
+                          />
+                          {f.label.replace(" (City map)", "")}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      Read from the City's lot, park and street maps instead of what the listing agent ticked. Calgary only; homes in other towns can't match these.
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="eyebrow text-muted-foreground block mb-1.5">Must have (as listed on the MLS®)</label>
+                    <div className="flex flex-wrap gap-x-5 gap-y-2">
+                      {(filterOptions.data?.features ?? []).filter((f) => f.source !== "map").map((f) => (
                         <label key={f.key} className="flex items-center gap-2 text-sm cursor-pointer">
                           <Checkbox
                             checked={features.includes(f.key)}
@@ -752,6 +819,21 @@ export default function AdminMarketReportsPage() {
                 {match.data.medianSoldPrice != null && <> · median ${match.data.medianSoldPrice.toLocaleString()}</>}
                 {" · "}{match.data.active} for sale now.
                 {match.data.sales < 10 && <> A sample this small makes month-to-month numbers jumpy. Widen the radius or loosen a filter for a steadier report.</>}
+                {match.data.mapData && (
+                  <div className="mt-1 text-xs" data-testid="text-map-coverage">
+                    {mapRunning && mapProgress.data ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Checking homes on the City map: {mapProgress.data.done} of {mapProgress.data.total}…
+                      </span>
+                    ) : (
+                      <>
+                        Map checks done for {match.data.mapData.checked} of {match.data.mapData.total - match.data.mapData.outside} Calgary homes
+                        {match.data.mapData.outside > 0 && <> · {match.data.mapData.outside} outside Calgary can't be checked</>}
+                        {mapProgress.data?.failed ? <> · {mapProgress.data.failed} couldn't be reached, try again later</> : null}.
+                      </>
+                    )}
+                  </div>
+                )}
                 {match.data.featureData && match.data.featureData.total > 0 && match.data.featureData.known / match.data.featureData.total < 0.9 && (
                   <div className="mt-1 text-xs">
                     Garage and basement details are on file for {match.data.featureData.known} of {match.data.featureData.total} sales here, so feature filters may undercount.
@@ -766,8 +848,13 @@ export default function AdminMarketReportsPage() {
               <ReportHomes
                 query={homesQuery}
                 excluded={excluded}
+                included={included}
                 onToggle={(id, keep) => setExcluded((cur) => (keep ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
-                onKeepAll={() => setExcluded([])}
+                onInclude={(id, add) => setIncluded((cur) => (add ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)))}
+                onKeepAll={() => { setExcluded([]); setIncluded([]); }}
+                onMapCheck={() => startMapCheck.mutate()}
+                mapChecking={mapRunning || startMapCheck.isPending}
+                mapProgress={mapRunning && mapProgress.data ? `${mapProgress.data.done} of ${mapProgress.data.total}` : null}
               />
             )}
 

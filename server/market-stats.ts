@@ -28,7 +28,7 @@
 // every class including "all".
 
 import { sqlite } from "./storage";
-import { featureDataSql, filterSql, type ReportFilters } from "./report-filters";
+import { featureDataSql, filterSql, matchCriteria, matchScore, placeOnly, usesMap, withoutMap, type ReportFilters } from "./report-filters";
 
 export const PROPERTY_CLASSES = ["detached", "semi_detached", "row", "apartment"] as const;
 export type PropertyClass = (typeof PROPERTY_CLASSES)[number];
@@ -182,6 +182,12 @@ export interface MatchSummary {
    * means the feed's details are missing, not that the homes don't exist.
    */
   featureData: { known: number; total: number } | null;
+  /**
+   * With City-map features: of the homes that pass every other filter (sales
+   * in the window plus active listings), how many have been checked on the
+   * map, and how many are outside Calgary where the map can't help.
+   */
+  mapData: { checked: number; outside: number; total: number } | null;
 }
 
 /** The twelve months ending with the last complete one, before anything is rendered. */
@@ -218,7 +224,25 @@ export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPer
       .get(params(loose, cls, { start, end })) as { total: number; known: number | null };
     featureData = { known: r.known ?? 0, total: r.total };
   }
-  return { months, sales: prices.length, medianSoldPrice: median(prices), active, featureData };
+  let mapData: MatchSummary["mapData"] = null;
+  if (usesMap(scope.filters)) {
+    const loose: Scope = { ...scope, filters: withoutMap(scope.filters) };
+    const w = `${scopeWhere(loose)} AND ${classWhere(cls)}`;
+    const r = sqlite
+      .prepare(
+        `WITH homes AS (
+           SELECT id FROM mls_history WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE} AND ${w}
+           UNION SELECT id FROM mls_listings WHERE status = 'Active' AND ${w}
+         )
+         SELECT COUNT(*) AS total,
+                SUM(CASE WHEN c.status IN ('ok', 'no_parcel') THEN 1 ELSE 0 END) AS checked,
+                SUM(CASE WHEN c.status = 'outside' THEN 1 ELSE 0 END) AS outside
+           FROM homes h LEFT JOIN lot_checks c ON c.id = h.id`,
+      )
+      .get(params(loose, cls, { start, end })) as { total: number; checked: number | null; outside: number | null };
+    mapData = { checked: r.checked ?? 0, outside: r.outside ?? 0, total: r.total };
+  }
+  return { months, sales: prices.length, medianSoldPrice: median(prices), active, featureData, mapData };
 }
 
 // ---- The homes behind a report -------------------------------------------------
@@ -250,54 +274,130 @@ export interface MatchedHome {
   hasPage: boolean;
   /** Left out by hand: shown so it can be put back, but not counted. */
   excluded: boolean;
+  /** Meets every criterion. A close match only counts once added by hand. */
+  fits: boolean;
+  /** Put in by hand although it misses a criterion. */
+  included: boolean;
+  /** 0–100: how well it fits the criteria (100 = every one). */
+  score: number;
+  /** One grade per criterion, in the order of `criteria`: y, ~ (near), ? (unknown), n. */
+  grades: string;
+  /** The City-map check, once run: null when not checked yet. */
+  map: {
+    status: "ok" | "no_parcel" | "outside" | "error";
+    backsGreen: boolean;
+    greenName: string | null;
+    busyRoad: boolean;
+    busyName: string | null;
+    cornerLot: boolean;
+    culDeSac: boolean;
+    frontStreet: string | null;
+  } | null;
 }
+
+const MAP_COLS = `(SELECT json_object('status', c.status, 'backsGreen', c.backs_green, 'greenName', c.green_name, 'busyRoad', c.busy_road,
+    'busyName', c.busy_name, 'cornerLot', c.corner_lot, 'culDeSac', c.cul_de_sac, 'frontStreet', c.front_street)
+   FROM lot_checks c WHERE c.id = home.id) AS mapJson`;
 
 const HOME_COLS = `id, list_price AS listPrice, full_address AS address, subdivision AS community, city,
   days_on_market AS daysOnMarket, beds, baths, sqft, lot_sqft AS lotSqft, year_built AS yearBuilt,
   garage_spaces AS garageSpaces, parking_features AS parking, basement, lot_features AS lotFeatures,
   architectural_style AS style, lat, lng`;
 
+/** Homes scoring at least this are shown as close matches. */
+export const CLOSE_MATCH_MIN = 50;
+
 /**
  * Every home a report counts: the sales in the same twelve months the match
  * summary covers, and what is for sale now. Homes left out by hand are listed
  * too, marked, so they can be put back.
+ *
+ * Each home carries a match score against the criteria. With `close`, homes
+ * in the place that fall short of a criterion but score CLOSE_MATCH_MIN or
+ * better are listed as well (not counted unless added by hand), best first.
  */
-export function matchedHomes(scope: Scope, cls: ClassFilter, months = 12, endPeriod = shiftPeriod(currentPeriod(), -1), limit = 500): {
+export function matchedHomes(
+  scope: Scope,
+  cls: ClassFilter,
+  months = 12,
+  endPeriod = shiftPeriod(currentPeriod(), -1),
+  limit = 500,
+  opts: { close?: boolean } = {},
+): {
   homes: MatchedHome[];
+  criteria: Array<{ key: string; label: string }>;
   truncated: boolean;
 } {
-  const excluded = new Set(scope.filters?.excludeIds ?? []);
-  const open: Scope = { ...scope, filters: scope.filters ? { ...scope.filters, excludeIds: undefined } : undefined };
-  const where = `${scopeWhere(open)} AND ${classWhere(cls)}`;
+  const f = scope.filters;
+  const excluded = new Set(f?.excludeIds ?? []);
+  const included = new Set(f?.includeIds ?? []);
+  const criteria = matchCriteria(f);
+  // The pool is the place alone; "fits" is the criteria exactly as the report applies them.
+  const pool: Scope = { ...scope, filters: placeOnly(f) };
+  const crit = f ? filterSql({ ...f, radius: undefined, communities: undefined, excludeIds: undefined, includeIds: undefined }) : { sql: "", params: {} };
+  const inc = Array.from(included);
+  const incParams = Object.fromEntries(inc.map((id, i) => [`m_i${i}`, id]));
+  const incSql = inc.length ? `id IN (${inc.map((_, i) => `@m_i${i}`).join(", ")})` : "0 = 1";
+  const gradeCols = criteria.map((c, i) => `, (${c.sql}) AS g${i}`).join("");
+  const gradesExpr = criteria.length ? criteria.map((_, i) => `g${i}`).join(" || ") : "''";
+  const points = criteria.length
+    ? criteria.map((_, i) => `(CASE g${i} WHEN 'y' THEN 1.0 WHEN '~' THEN 0.6 WHEN '?' THEN 0.5 ELSE 0 END)`).join(" + ")
+    : "0";
+  const show = opts.close && criteria.length ? `(fits OR included OR (${points}) >= ${(CLOSE_MATCH_MIN / 100) * criteria.length - 1e-9})` : "(fits OR included)";
+  const where = `${scopeWhere(pool)} AND ${classWhere(cls)}`;
   const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;
   const end = periodBounds(endPeriod).end;
-  const sold = sqlite
-    .prepare(
-      `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate,
-              EXISTS (SELECT 1 FROM mls_listings l WHERE l.id = mls_history.id) AS hasPage
-         FROM mls_history
-        WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE} AND ${where}
-        ORDER BY close_date DESC
-        LIMIT ${limit + 1}`,
-    )
-    .all(params(open, cls, { start, end })) as any[];
-  const active = sqlite
-    .prepare(
-      `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, 1 AS hasPage
-         FROM mls_listings
-        WHERE status = 'Active' AND ${where}
-        ORDER BY list_price DESC
-        LIMIT ${limit + 1}`,
-    )
-    .all(params(open, cls)) as any[];
-  const shape = (r: any, status: MatchedHome["status"]): MatchedHome => ({
-    ...r,
-    status,
-    hasPage: !!r.hasPage,
-    excluded: excluded.has(r.id),
-  });
+  const run = (inner: string, order: string, extra: Record<string, unknown>) =>
+    sqlite
+      .prepare(
+        `SELECT *, ${gradesExpr} AS grades FROM (
+           SELECT * FROM (${inner}) WHERE ${show}
+         ) ORDER BY fits DESC, ${criteria.length ? `(${points}) DESC, ` : ""}${order}
+         LIMIT ${limit + 1}`,
+      )
+      .all({ ...params(pool, cls, extra), ...crit.params, ...incParams }) as any[];
+  const fitsCol = `${crit.sql ? `COALESCE((${crit.sql}), 0)` : "1"} AS fits, ${incSql} AS included${gradeCols}`;
+  const sold = run(
+    `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate,
+            EXISTS (SELECT 1 FROM mls_listings l WHERE l.id = home.id) AS hasPage, ${MAP_COLS}, ${fitsCol}
+       FROM mls_history AS home
+      WHERE status = 'S' AND close_date BETWEEN @start AND @end AND close_price >= ${MIN_SANE_PRICE} AND ${where}`,
+    "soldDate DESC",
+    { start, end },
+  );
+  const active = run(
+    `SELECT ${HOME_COLS}, NULL AS soldPrice, NULL AS soldDate, 1 AS hasPage, ${MAP_COLS}, ${fitsCol}
+       FROM mls_listings AS home
+      WHERE status = 'Active' AND ${where}`,
+    "listPrice DESC",
+    {},
+  );
+  const shape = ({ mapJson, fits, included: inc, grades, ...r }: any, status: MatchedHome["status"]): MatchedHome => {
+    for (const k of Object.keys(r)) if (/^g\d+$/.test(k)) delete r[k];
+    return {
+      ...r,
+      map: mapJson
+        ? (({ status: st, backsGreen, busyRoad, cornerLot, culDeSac, ...m }) => ({
+            ...m,
+            status: st,
+            backsGreen: !!backsGreen,
+            busyRoad: !!busyRoad,
+            cornerLot: !!cornerLot,
+            culDeSac: !!culDeSac,
+          }))(JSON.parse(mapJson))
+        : null,
+      status,
+      hasPage: !!r.hasPage,
+      excluded: excluded.has(r.id),
+      fits: !!fits,
+      included: !!inc,
+      grades: grades ?? "",
+      score: matchScore(grades ?? ""),
+    };
+  };
   return {
     homes: [...active.slice(0, limit).map((r) => shape(r, "active")), ...sold.slice(0, limit).map((r) => shape(r, "sold"))],
+    criteria: criteria.map(({ key, label }) => ({ key, label })),
     truncated: sold.length > limit || active.length > limit,
   };
 }
