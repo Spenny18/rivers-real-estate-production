@@ -16,6 +16,7 @@ import {
   renderInfographic,
   sameMonthLastYear,
 } from "./market-report";
+import { insightsFor } from "./report-insights";
 import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, matchedHomes, series, type ClassFilter } from "./market-stats";
 import { FEATURES, GARAGE_LABEL, describeFilters, withoutMap } from "./report-filters";
 import { checkProgress, enqueueChecks } from "./lot-checks";
@@ -168,6 +169,14 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     const { homes } = matchedHomes(loose, parsed.cls);
     const queued = enqueueChecks(homes.map((h) => ({ id: h.id, lat: h.lat, lng: h.lng })));
     res.json({ queued, homes: homes.length, progress: checkProgress() });
+  });
+
+  /** What the report's sales say about value: feature premiums, pace, the size sweet spot. Free: arithmetic only. */
+  app.get("/api/admin/market/reports/insights", requireAuth, (req, res) => {
+    const parsed = parseReportRequest(req.query as Record<string, unknown>);
+    if ("error" in parsed) return res.status(400).json({ message: parsed.error });
+    const months = req.query.months === "24" ? 24 : 12;
+    res.json({ months, ...insightsFor(scopeFor(parsed), parsed.cls, months) });
   });
 
   app.get("/api/admin/market/reports/map-check", requireAuth, (_req, res) => {
