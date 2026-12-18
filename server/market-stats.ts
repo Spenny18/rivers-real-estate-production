@@ -28,7 +28,7 @@
 // every class including "all".
 
 import { sqlite } from "./storage";
-import { featureDataSql, filterSql, matchCriteria, matchScore, placeOnly, usesMap, withoutMap, type ReportFilters } from "./report-filters";
+import { featureDataSql, filterSql, matchCriteria, matchScore, placeOnly, pointsSql, usesMap, withoutMap, type ReportFilters } from "./report-filters";
 
 export const PROPERTY_CLASSES = ["detached", "semi_detached", "row", "apartment"] as const;
 export type PropertyClass = (typeof PROPERTY_CLASSES)[number];
@@ -340,9 +340,7 @@ export function matchedHomes(
   const incSql = inc.length ? `id IN (${inc.map((_, i) => `@m_i${i}`).join(", ")})` : "0 = 1";
   const gradeCols = criteria.map((c, i) => `, (${c.sql}) AS g${i}`).join("");
   const gradesExpr = criteria.length ? criteria.map((_, i) => `g${i}`).join(" || ") : "''";
-  const points = criteria.length
-    ? criteria.map((_, i) => `(CASE g${i} WHEN 'y' THEN 1.0 WHEN '~' THEN 0.6 WHEN '?' THEN 0.5 ELSE 0 END)`).join(" + ")
-    : "0";
+  const points = pointsSql(criteria.map((_, i) => `g${i}`));
   const show = opts.close && criteria.length ? `(fits OR included OR (${points}) >= ${(CLOSE_MATCH_MIN / 100) * criteria.length - 1e-9})` : "(fits OR included)";
   const where = `${scopeWhere(pool)} AND ${classWhere(cls)}`;
   const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;

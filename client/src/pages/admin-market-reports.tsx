@@ -43,6 +43,7 @@ interface Filters {
   lotSqftMax?: number;
   excludeIds?: string[];
   includeIds?: string[];
+  minScore?: number;
   yearMin?: number;
   yearMax?: number;
   sqftMin?: number;
@@ -97,6 +98,7 @@ function describe(f: Filters | null | undefined, featureLabel: (k: string) => st
   else if (f.lotSqftMin != null) out.push(`lot ${f.lotSqftMin.toLocaleString()}+ sq ft`);
   else if (f.lotSqftMax != null) out.push(`lot under ${f.lotSqftMax.toLocaleString()} sq ft`);
   for (const key of f.features ?? []) out.push(featureLabel(key));
+  if (f.minScore != null) out.push(`${f.minScore}%+ match`);
   if (f.includeIds?.length) out.push(`${f.includeIds.length} close ${f.includeIds.length === 1 ? "match" : "matches"} added`);
   if (f.excludeIds?.length) out.push(`${f.excludeIds.length} left out`);
   return out.join(" · ");
@@ -187,7 +189,23 @@ function shift(p: string, n: number): string {
 }
 
 /** Fetch an authenticated image and hand back an object URL for an <img>. */
+/** A report made with custom filters, several communities or a radius: it belongs on the custom tab. */
+function isCustomReport(r: { kind: Kind; filters?: Filters | null }): boolean {
+  return r.kind === "radius" || r.kind === "communities" || (!!r.filters && Object.keys(r.filters).length > 0);
+}
+
+/** The standard community reports: one place, one property type, no custom filters. */
 export default function AdminMarketReportsPage() {
+  return <MarketReportsPage mode="community" />;
+}
+
+/** Custom market reports: several communities or a radius, filters, match scores and the homes list. */
+export function AdminCustomReportsPage() {
+  return <MarketReportsPage mode="custom" />;
+}
+
+function MarketReportsPage({ mode }: { mode: "community" | "custom" }) {
+  const custom = mode === "custom";
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -218,7 +236,7 @@ export default function AdminMarketReportsPage() {
   // ---- Custom filters ----
   const filterOptions = useQuery<FilterOptions>({ queryKey: ["/api/admin/market/reports/filter-options"] });
   const featureLabel = (k: string) => filterOptions.data?.features.find((f) => f.key === k)?.label ?? k;
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(custom);
   const [centre, setCentre] = useState<Centre | null>(null);
   const [km, setKm] = useState(2);
   const [yearMin, setYearMin] = useState("");
@@ -240,7 +258,9 @@ export default function AdminMarketReportsPage() {
   const [excluded, setExcluded] = useState<string[]>([]);
   /** Close matches ticked into the report by hand. */
   const [included, setIncluded] = useState<string[]>([]);
-  const multi = kind === "subdivision" && picked.length > 1;
+  const multi = custom && kind === "subdivision" && picked.length > 1;
+  /** Homes scoring at least this count in the report; 100 = every criterion. */
+  const [minScore, setMinScore] = useState(100);
   const reqKind: Kind = multi ? "communities" : kind;
   const pickedCities = Array.from(new Set(picked.map((p) => p.city ?? "")));
   const reqName = kind === "radius" ? "radius" : multi ? areaName.trim() || "communities" : kind === "subdivision" ? picked[0]?.name ?? "" : name;
@@ -249,6 +269,8 @@ export default function AdminMarketReportsPage() {
   const [reading, setReading] = useState<{ notes: string[]; unapplied: string[] } | null>(null);
 
   const filters = useMemo<Filters | null>(() => {
+    // Community reports are the whole place; filters live on the custom tab.
+    if (!custom) return null;
     const f: Filters = {};
     if (kind === "radius" && centre) f.radius = { lat: centre.lat, lng: centre.lng, km, label: centre.label };
     if (multi) f.communities = picked.map((p) => p.name);
@@ -266,12 +288,13 @@ export default function AdminMarketReportsPage() {
     if (features.length) f.features = features;
     if (excluded.length) f.excludeIds = [...excluded].sort();
     if (included.length) f.includeIds = [...included].sort();
+    if (minScore < 100) f.minScore = minScore;
     const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined)) as Filters;
     return Object.keys(clean).length ? clean : null;
-  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded, included]);
+  }, [kind, centre, km, multi, picked, priceMin, priceMax, bedsMin, bathsMin, lotMin, lotMax, yearMin, yearMax, sqftMin, sqftMax, garageMin, features, excluded, included, minScore, custom]);
   const filtersJson = filters ? JSON.stringify(filters) : "";
   const addCommunity = (n: string, c: string | null) =>
-    setPicked((cur) => (cur.some((p) => p.name.toLowerCase() === n.toLowerCase()) ? cur : [...cur, { name: n, city: c }]));
+    setPicked((cur) => (!custom ? [{ name: n, city: c }] : cur.some((p) => p.name.toLowerCase() === n.toLowerCase()) ? cur : [...cur, { name: n, city: c }]));
   const activeFilterCount = [priceMin || priceMax, bedsMin, bathsMin, lotMin || lotMax, yearMin || yearMax, sqftMin || sqftMax, garageMin, ...features, excluded.length, included.length].filter(Boolean).length;
 
   const clearFilters = () => {
@@ -288,6 +311,7 @@ export default function AdminMarketReportsPage() {
     setLotMin("");
     setLotMax("");
     setExcluded([]); setIncluded([]);
+    setMinScore(100);
     setReading(null);
   };
 
@@ -447,7 +471,7 @@ export default function AdminMarketReportsPage() {
   });
 
   const batch = reports.data?.batch;
-  const forPeriod = (reports.data?.reports ?? []).filter((r) => r.period === period);
+  const forPeriod = (reports.data?.reports ?? []).filter((r) => r.period === period && isCustomReport(r) === custom);
 
   // Re-render reports already on file — after the layout or the data changes —
   // one at a time in the order listed, so the list updates as each lands.
@@ -467,7 +491,7 @@ export default function AdminMarketReportsPage() {
     onError: (e) => toast({ title: "Couldn't regenerate", description: apiErrorMessage(e), variant: "destructive" }),
     onSettled: () => setRegenerating(null),
   });
-  const presetList = presets.data?.presets ?? [];
+  const presetList = (presets.data?.presets ?? []).filter((p) => isCustomReport(p) === custom);
   const isPreset = presetList.some(
     (p) =>
       p.kind === reqKind &&
@@ -479,7 +503,7 @@ export default function AdminMarketReportsPage() {
 
   return (
     <AppShell
-      pageTitle="Community Reports"
+      pageTitle={custom ? "Custom Market Reports" : "Community Reports"}
       pageActions={
         <div className="flex gap-2">
           <Button
@@ -532,10 +556,10 @@ export default function AdminMarketReportsPage() {
                 <Select value={kind} onValueChange={(v) => { setKind(v as Kind); setName(""); setPicked([]); setAreaName(""); setExcluded([]); setIncluded([]); setCity(v === "radius" ? centre?.city ?? "Calgary" : null); }}>
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="subdivision">Community</SelectItem>
+                    <SelectItem value="subdivision">{custom ? "Communities" : "Community"}</SelectItem>
                     <SelectItem value="district">District (board zone)</SelectItem>
                     <SelectItem value="city">City / town</SelectItem>
-                    <SelectItem value="radius">Radius around a point</SelectItem>
+                    {custom && <SelectItem value="radius">Radius around a point</SelectItem>}
                   </SelectContent>
                 </Select>
               </div>
@@ -552,7 +576,7 @@ export default function AdminMarketReportsPage() {
                   {kind === "subdivision"
                     ? picked.length > 1
                       ? `Communities · ${picked.length} reported together`
-                      : `Community${picked[0] ? ` · ${picked[0].name}${picked[0].city ? ` (${picked[0].city})` : ""}` : " · add one or more"}`
+                      : `Community${picked[0] ? ` · ${picked[0].name}${picked[0].city ? ` (${picked[0].city})` : ""}` : custom ? " · add one or more" : ""}`
                     : `${KIND_LABEL[kind]} ${name ? `· ${name}${city ? ` (${city})` : ""}` : ""}`}
                 </label>
                 {kind === "subdivision" && picked.length > 0 && (
@@ -584,7 +608,7 @@ export default function AdminMarketReportsPage() {
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={scopes.isLoading ? "Loading…" : kind === "subdivision" && picked.length ? "Add another community…" : `Search ${KIND_PLURAL[kind]} with sales…`}
+                  placeholder={scopes.isLoading ? "Loading…" : kind === "subdivision" && picked.length ? (custom ? "Add another community…" : "Change community…") : `Search ${KIND_PLURAL[kind]} with sales…`}
                   className="h-10"
                   data-testid="input-scope-search"
                 />
@@ -660,6 +684,7 @@ export default function AdminMarketReportsPage() {
             )}
 
             {/* Custom filters: in words, or by hand */}
+            {custom && (
             <div className="mt-4 rounded-sm border border-border">
               <button
                 type="button"
@@ -808,6 +833,7 @@ export default function AdminMarketReportsPage() {
                 </div>
               )}
             </div>
+            )}
 
             {/* What the filters leave */}
             {matchQuery && match.data && (
@@ -844,11 +870,13 @@ export default function AdminMarketReportsPage() {
             )}
             {matchQuery && match.error && <div className="mt-3 text-sm text-destructive">{apiErrorMessage(match.error)}</div>}
 
-            {homesQuery && (
+            {custom && homesQuery && (
               <ReportHomes
                 query={homesQuery}
                 excluded={excluded}
                 included={included}
+                minScore={minScore}
+                onMinScore={setMinScore}
                 onToggle={(id, keep) => setExcluded((cur) => (keep ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]))}
                 onInclude={(id, add) => setIncluded((cur) => (add ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id)))}
                 onKeepAll={() => { setExcluded([]); setIncluded([]); }}

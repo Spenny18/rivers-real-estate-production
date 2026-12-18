@@ -83,6 +83,7 @@ const AdminBulkTextPage = lazy(() => import("@/pages/admin-bulk-text"));
 const AdminEmailLogPage = lazy(() => import("@/pages/admin-email-log"));
 const AdminMarketPage = lazy(() => import("@/pages/admin-market"));
 const AdminMarketReportsPage = lazy(() => import("@/pages/admin-market-reports"));
+const AdminCustomReportsPage = lazy(() => import("@/pages/admin-market-reports").then((m) => ({ default: m.AdminCustomReportsPage })));
 const AdminNewsletterPage = lazy(() => import("@/pages/admin-newsletter"));
 const AdminDealsPage = lazy(() => import("@/pages/admin-deals"));
 const AdminDealPage = lazy(() => import("@/pages/admin-deal"));
@@ -255,6 +256,10 @@ function AppRouter() {
       <Route
         path="/admin/market-reports"
         component={() => <ProtectedRoute component={AdminMarketReportsPage} />}
+      />
+      <Route
+        path="/admin/custom-reports"
+        component={() => <ProtectedRoute component={AdminCustomReportsPage} />}
       />
       <Route
         path="/admin/newsletter"

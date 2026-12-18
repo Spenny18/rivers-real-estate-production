@@ -39,6 +39,7 @@ import {
   MailCheck,
   Menu,
   X,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -105,6 +106,7 @@ const primaryNav: NavGroup[] = [
     href: "/admin/market",
     children: [
       { label: "Community Reports", icon: FileBarChart, href: "/admin/market-reports" },
+      { label: "Custom Market Reports", icon: SlidersHorizontal, href: "/admin/custom-reports" },
     ],
   },
   { label: "Newsletter", icon: Mail, href: "/admin/newsletter" },
