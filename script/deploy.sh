@@ -12,11 +12,17 @@
 #   npm run deploy -- --allow-dirty # also ship uncommitted changes (not on GitHub!)
 set -euo pipefail
 
+cd "$(dirname "$0")/.."
 APP="luxury-homes-calgary"
 allow_dirty=0
 args=()
 for a in "$@"; do
-  if [ "$a" = "--allow-dirty" ]; then allow_dirty=1; else args+=("$a"); fi
+  # Only forward options that cannot replace the source, build or target app.
+  case "$a" in
+    --allow-dirty) allow_dirty=1 ;;
+    --remote-only|--local-only|--no-cache|--build-only|--verbose) args+=("$a") ;;
+    *) echo "Unsupported deploy option. Use the repository Dockerfile and verified source build." >&2; exit 1 ;;
+  esac
 done
 
 git fetch origin --quiet
@@ -37,4 +43,4 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ] && [ "$allow_dirty" -
 fi
 
 echo "Deploying $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD)) to $APP"
-exec flyctl deploy --app "$APP" "${args[@]+"${args[@]}"}"
+exec flyctl deploy --app "$APP" --config fly.toml --dockerfile Dockerfile "${args[@]+"${args[@]}"}"
