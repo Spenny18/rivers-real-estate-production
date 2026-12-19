@@ -126,6 +126,25 @@ export function registerContactRoutes(app: Express, deps: { requireAuth: Middlew
     res.json(r.alert);
   });
 
+  // Separate route so an older server can never interpret a paused search as a live alert.
+  app.post("/api/admin/crm/contacts/:fubId/paused-searches", requireAuth, (req, res) => {
+    const input = z.object({
+      name: z.string().trim().min(1).max(120),
+      filters: z.object({
+        cities: z.string().trim().min(1).max(100).regex(/^[^,]+$/),
+        subdivisions: z.string().trim().min(1).max(100).regex(/^[^,]+$/).optional(),
+        minPrice: z.number().int().positive().optional(),
+        maxPrice: z.number().int().positive().optional(),
+        beds: z.number().int().positive().optional(),
+      }).strict(),
+    }).safeParse(req.body);
+    if (!input.success || (input.data.filters.minPrice ?? 0) > (input.data.filters.maxPrice ?? Infinity))
+      return res.status(400).json({ message: "Check the search name, location and price range." });
+    const r = createContactAlert(String(req.params.fubId), (req as any).authUserId, input.data, true);
+    if (!r.ok) return res.status(r.status).json({ message: r.message });
+    res.status(201).json({ id: r.alert.id });
+  });
+
   // ---- Notes (notes-tasks.ts) ---------------------------------------------------------
 
   const noteBody = z.object({ body: z.string().trim().min(1, "Write something first").max(10_000) });

@@ -12,7 +12,12 @@ type Listing = {
   listed: string;
   changed: string | null;
 };
-type Search = { id: number; name: string | null; filters: string };
+type Search = {
+  contact?: string | null;
+  id: number;
+  name: string | null;
+  filters: string;
+};
 type Entry = {
   id: number;
   contact: string;
@@ -70,7 +75,7 @@ export function intelligence(db: Database.Database) {
     today,
   );
   const searches = all<Search>(
-    "select s.id,coalesce(c.name,u.name,s.name) name,s.filters from saved_searches s left join account_users u on u.id=s.account_user_id left join crm_contacts c on c.fub_id=s.contact_fub_id order by s.id",
+    "select s.id,c.fub_id contact,coalesce(c.name,u.name,s.name) name,s.filters from saved_searches s left join account_users u on u.id=s.account_user_id left join crm_contacts c on c.fub_id=s.contact_fub_id order by s.id",
   ).map((s) => {
     let f: Record<string, unknown>;
     try {
@@ -130,12 +135,18 @@ export function intelligence(db: Database.Database) {
   }>(
     "select id,title,address,kind,updated_at,mls_number mls from deals where status='active' order by updated_at desc",
   );
-  const tasks = all<{ title: string; due_at: string; name: string }>(
-    "select t.title,t.due_at,c.name from crm_activities t left join crm_contacts c on c.fub_id=t.contact_fub_id where t.kind in ('task','appointment') and t.completed=0 order by t.due_at is null,t.due_at",
+  const tasks = all<{
+    uid: string;
+    kind: string;
+    title: string;
+    due_at: string;
+    name: string;
+  }>(
+    "select t.uid,t.kind,t.title,t.due_at,c.name from crm_activities t left join crm_contacts c on c.fub_id=t.contact_fub_id where t.kind in ('task','appointment') and t.completed=0 order by t.due_at is null,t.due_at",
   );
   const queue = all<Entry>(
     `with ranked as (select contact_fub_id,occurred_at,kind,direction,row_number() over(partition by contact_fub_id order by occurred_at desc,id desc) r from crm_activities where kind in ('call','text','email') and occurred_at is not null and occurred_at<=? and contact_fub_id is not null)
-select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.kind,cast(julianday('now')-julianday(a.occurred_at) as int) days from crm_contacts c join ranked a on a.contact_fub_id=c.fub_id and a.r=1 where c.stage not in ('Closed','Renter') and ((a.direction='inbound' and a.occurred_at>=?) or (c.stage in ('Hot','A - Hot (<90 days)','Active Client') and days>=7) or (c.stage='B - Warm (90-180 days)' and days>=30)) order by case when a.direction='inbound' and days<7 then 0 when c.stage='Active Client' then 1 when c.stage like 'B -%' then 3 else 2 end,a.occurred_at desc`,
+select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.kind,cast(julianday('now')-julianday(a.occurred_at) as int) days from crm_contacts c join ranked a on a.contact_fub_id=c.fub_id and a.r=1 where c.stage not in ('Closed','Renter','Trash') and ((a.direction='inbound' and a.occurred_at>=?) or (c.stage in ('Hot','A - Hot (<90 days)','Active Client','Active client') and days>=7) or (c.stage='B - Warm (90-180 days)' and days>=30)) order by case when a.direction='inbound' and days<7 then 0 when lower(c.stage)='active client' then 1 when c.stage like 'B -%' then 3 else 2 end,a.occurred_at desc`,
     now.toISOString(),
     new Date(+now - 7 * 86400000).toISOString(),
   );

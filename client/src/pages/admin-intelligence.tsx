@@ -21,6 +21,11 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { formatPrice as money } from "@/lib/format";
+import {
+  ContactActions,
+  TaskActions,
+  type ActionTarget,
+} from "@/components/intelligence-actions";
 import type { intelligence } from "../../../server/intelligence-data";
 type Report = ReturnType<typeof intelligence>;
 type Person = Report["queue"][number];
@@ -46,7 +51,7 @@ const date = (v: string, time = false) =>
 const group = (p: Person) =>
   p.direction === "inbound" && p.days < 7
     ? "Recent inbound"
-    : p.stage === "Active Client"
+    : p.stage?.toLowerCase() === "active client"
       ? "Active clients"
       : p.stage.startsWith("B -")
         ? "Warm"
@@ -144,6 +149,7 @@ function Check({ id, close }: { id: string; close: () => void }) {
   );
 }
 export default function Intelligence() {
+  const [target, setTarget] = useState<ActionTarget | null>(null);
   const [tab, setTab] = useState(0),
     [filter, setFilter] = useState("All"),
     [term, setTerm] = useState(""),
@@ -216,6 +222,12 @@ export default function Intelligence() {
         <>
           <span className="bg-muted rounded-full py-1 px-2">{group(p)}</span>
           <div className="mt-2 text-muted-foreground">{date(p.atime)}</div>
+          <button
+            className="font-semibold underline mt-1"
+            onClick={() => setTarget({ contact: p.contact })}
+          >
+            Actions
+          </button>
         </>
       }
     />
@@ -327,7 +339,12 @@ export default function Intelligence() {
             key={i}
             title={x.title}
             sub={x.name}
-            detail={date(x.due_at, true)}
+            detail={
+              <>
+                {date(x.due_at, true)}
+                {x.kind === "task" && <TaskActions task={x} />}
+              </>
+            }
           />
         ))}
       </Panel>
@@ -380,9 +397,30 @@ export default function Intelligence() {
             ) : null
           }
         >
-          {"rows" in s
-            ? properties(s.rows)
-            : "Review unsupported filters in Saved Searches."}
+          {"rows" in s ? (
+            <>
+              {s.rows.length > 0 ? (
+                <Button
+                  className="mb-3"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setTarget({
+                      contact: s.contact || undefined,
+                      homes: s.rows.slice(0, 5),
+                    })
+                  }
+                >
+                  Draft email · {Math.min(5, s.rows.length)} newest
+                </Button>
+              ) : (
+                <p>No active matches.</p>
+              )}
+              {properties(s.rows)}
+            </>
+          ) : (
+            "Review unsupported filters in Saved Searches."
+          )}
         </Panel>
       );
     });
@@ -576,18 +614,24 @@ export default function Intelligence() {
         <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
           <div>
             <div className="text-xs uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-              <LockKeyhole size={13} /> Calgary · Read only
+              <LockKeyhole size={13} /> Calgary · MLS read only
             </div>
             <h1 className="text-3xl font-serif mt-2">{tabs[tab]}</h1>
           </div>
-          <Button
-            variant="outline"
-            disabled={isFetching}
-            onClick={() => refetch()}
-          >
-            <RefreshCw className={isFetching ? "animate-spin" : ""} size={15} />{" "}
-            Refresh
-          </Button>
+          <div className="flex gap-2 flex-wrap">
+            <Button onClick={() => setTarget({})}>Contact actions</Button>
+            <Button
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => refetch()}
+            >
+              <RefreshCw
+                className={isFetching ? "animate-spin" : ""}
+                size={15}
+              />{" "}
+              Refresh
+            </Button>
+          </div>
         </div>
         <div className="flex gap-5 overflow-x-auto border-b mb-4">
           {tabs.map((t, i) => (
@@ -622,6 +666,9 @@ export default function Intelligence() {
           </>
         ) : (
           isFetching && "Reading CRM and MLS data…"
+        )}
+        {target && (
+          <ContactActions target={target} close={() => setTarget(null)} />
         )}
         {id && <Check id={id} close={() => setId("")} />}
       </div>

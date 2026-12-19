@@ -203,14 +203,14 @@ export const contactAlertSchema = z.object({
 
 export type CreateResult = { ok: true; alert: ContactAlert } | { ok: false; status: number; message: string };
 
-export function createContactAlert(fubId: string, userId: number, body: unknown): CreateResult {
+export function createContactAlert(fubId: string, userId: number, body: unknown, paused = false): CreateResult {
   const contact = getContact(fubId);
   if (!contact) return { ok: false, status: 404, message: "Contact not found" };
   const parsed = contactAlertSchema.safeParse(body ?? {});
   if (!parsed.success) return { ok: false, status: 400, message: parsed.error.issues[0]?.message ?? "Invalid alert" };
   const input = parsed.data;
   const override = input.emailRecipient ? input.emailRecipient : null;
-  if (!override && !contact.email?.trim()) {
+  if (!paused && !override && !contact.email?.trim()) {
     return { ok: false, status: 400, message: "This contact has no email address. Add one to the contact, or type one for this alert." };
   }
   const row = storage.createSavedSearch({
@@ -220,10 +220,10 @@ export function createContactAlert(fubId: string, userId: number, body: unknown)
     emailRecipient: override,
     name: input.name,
     filters: cleanFilters(input.filters),
-    emailAlerts: true,
+    emailAlerts: !paused,
     alertType: input.alertType,
     frequency: input.frequency,
-    active: true,
+    active: !paused,
   });
   const alert = listContactAlerts(fubId).find((a) => a.id === row.id)!;
   return { ok: true, alert };

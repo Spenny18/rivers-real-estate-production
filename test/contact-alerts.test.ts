@@ -161,3 +161,14 @@ test("a contact's listing alert can be instant", () => {
   assert.equal(row.frequency, "instant");
   assert.ok(storage.instantSavedSearches().some((s) => s.id === row.id));
 });
+
+test("dashboard buyer searches start paused even without a contact email", () => {
+  const r = alerts.createContactAlert(noEmail, USER, {
+    name: "Dashboard buyer search",
+    filters: { cities: "Calgary", maxPrice: 800000 },
+  }, true);
+  assert(r.ok);
+  assert.equal(r.alert.active, false);
+  assert.equal(r.alert.emailAlerts, false);
+  assert.equal(r.alert.filters.maxPrice, 800000);
+});
