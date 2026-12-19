@@ -1,0 +1,29 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: Full test suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      # Tests use native SQLite bindings, so install with build scripts enabled.
+      - run: npm ci --no-audit --no-fund
+      - name: Run all tests
+        run: npm test
+        env:
+          DB_PATH: ${{ runner.temp }}/suite.db

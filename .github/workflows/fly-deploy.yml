@@ -19,8 +19,11 @@ jobs:
   typescript:
     uses: ./.github/workflows/typescript.yml
 
+  tests:
+    uses: ./.github/workflows/tests.yml
+
   deploy:
-    needs: typescript
+    needs: [typescript, tests]
     name: Deploy app
     runs-on: ubuntu-latest
     steps:
