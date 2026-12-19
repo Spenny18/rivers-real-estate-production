@@ -1,0 +1,177 @@
+import type Database from "better-sqlite3";
+type Listing = {
+  mls: string;
+  address: string;
+  city: string;
+  area: string;
+  price: number;
+  was: number | null;
+  beds: number;
+  baths: number;
+  type: string;
+  listed: string;
+  changed: string | null;
+};
+type Search = { id: number; name: string | null; filters: string };
+type Entry = {
+  id: number;
+  contact: string;
+  name: string;
+  stage: string;
+  atime: string;
+  days: number;
+  kind: string;
+  direction: string;
+};
+export function intelligence(db: Database.Database) {
+  const all = <T>(sql: string, ...args: unknown[]): T[] => {
+    const s = db.prepare(sql);
+    if (!s.readonly) throw Error();
+    return s.all(...args) as T[];
+  };
+  const one = <T>(sql: string, ...args: unknown[]) => all<T>(sql, ...args)[0];
+  const now = new Date(),
+    today = now.toLocaleDateString("en-CA", { timeZone: "America/Edmonton" });
+  const ago = (n: number) =>
+    new Date(Date.parse(today) - 86400000 * n).toISOString().slice(0, 10);
+  const base = "from mls_listings where status='Active' and city='Calgary'";
+  const fields =
+    "mls_number mls,full_address address,city,subdivision area,list_price price,previous_price was,beds,baths,property_sub_type type,list_date listed,price_changed_at changed";
+
+  const inventory = one<{ n: number; updated: string; fresh: number }>(
+    "select count(*) n,max(synced_at) updated,sum(list_date>=? and list_date<=?) fresh " +
+      base,
+    ago(6),
+    today,
+  );
+  const series = all<{ day: string; n: number }>(
+    "select close_date day,count(*) n from mls_history where city='Calgary' and status='S' and close_date between ? and ? group by close_date order by close_date",
+    ago(27),
+    today,
+  );
+  const sold = one<{ updated: string }>(
+    "select max(synced_at) updated from mls_history where city='Calgary' and status='S'",
+  );
+  const cuts = all<Listing>(
+    "select " +
+      fields +
+      " " +
+      base +
+      " and previous_price>list_price and list_price>0 and price_changed_at>=? order by price_changed_at desc limit 50",
+    new Date(+now - 7 * 86400000).toISOString(),
+  );
+  const newest = all<Listing>(
+    "select " +
+      fields +
+      " " +
+      base +
+      " and list_date between ? and ? order by list_date desc,mls_number desc limit 50",
+    ago(6),
+    today,
+  );
+  const searches = all<Search>(
+    "select s.id,coalesce(c.name,u.name,s.name) name,s.filters from saved_searches s left join account_users u on u.id=s.account_user_id left join crm_contacts c on c.fub_id=s.contact_fub_id order by s.id",
+  ).map((s) => {
+    let f: Record<string, unknown>;
+    try {
+      f = JSON.parse(s.filters);
+      if (!f || typeof f !== "object" || Array.isArray(f)) throw Error();
+    } catch {
+      return { id: s.id, name: s.name, filters: "{}", unsupported: true };
+    }
+    const where = ["status='Active'"],
+      args: unknown[] = [];
+    for (const [k, v] of Object.entries(f)) {
+      if (v == null || v === "" || v === "any") continue;
+      const keys: Record<string, string> = {
+        beds: "beds>=?",
+        baths: "baths>=?",
+        minPrice: "list_price>=?",
+        maxPrice: "list_price<=?",
+        cities: "city=? collate nocase",
+        propertySubTypes: "property_sub_type=? collate nocase",
+        propertyType: "property_type=? collate nocase",
+        subdivisions: "subdivision=? collate nocase",
+        neighbourhood:
+          "(neighbourhood=? collate nocase or subdivision=? collate nocase)",
+      };
+      const key = keys[k];
+      if (
+        !Object.prototype.hasOwnProperty.call(keys, k) ||
+        !["string", "number"].includes(typeof v) ||
+        String(v).includes(",")
+      )
+        return { ...s, unsupported: true };
+      where.push(key);
+      args.push(v);
+      if (k === "neighbourhood") args.push(v);
+    }
+    if (!args.length) return { ...s, unsupported: true };
+    const sql = " from mls_listings where " + where.join(" and ");
+    return {
+      ...s,
+      n: one<{ n: number }>("select count(*) n" + sql, ...args).n,
+      rows: all<Listing>(
+        "select " +
+          fields +
+          sql +
+          " order by list_date desc,mls_number desc limit 50",
+        ...args,
+      ),
+    };
+  });
+  const deals = all<{
+    id: number;
+    title: string;
+    address: string;
+    kind: string;
+    updated_at: string;
+    mls: string;
+  }>(
+    "select id,title,address,kind,updated_at,mls_number mls from deals where status='active' order by updated_at desc",
+  );
+  const tasks = all<{ title: string; due_at: string; name: string }>(
+    "select t.title,t.due_at,c.name from crm_activities t left join crm_contacts c on c.fub_id=t.contact_fub_id where t.kind in ('task','appointment') and t.completed=0 order by t.due_at is null,t.due_at",
+  );
+  const queue = all<Entry>(
+    `with ranked as (select contact_fub_id,occurred_at,kind,direction,row_number() over(partition by contact_fub_id order by occurred_at desc,id desc) r from crm_activities where kind in ('call','text','email') and occurred_at is not null and occurred_at<=? and contact_fub_id is not null)
+select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.kind,cast(julianday('now')-julianday(a.occurred_at) as int) days from crm_contacts c join ranked a on a.contact_fub_id=c.fub_id and a.r=1 where c.stage not in ('Closed','Renter') and ((a.direction='inbound' and a.occurred_at>=?) or (c.stage in ('Hot','A - Hot (<90 days)','Active Client') and days>=7) or (c.stage='B - Warm (90-180 days)' and days>=30)) order by case when a.direction='inbound' and days<7 then 0 when c.stage='Active Client' then 1 when c.stage like 'B -%' then 3 else 2 end,a.occurred_at desc`,
+    now.toISOString(),
+    new Date(+now - 7 * 86400000).toISOString(),
+  );
+  const leads = all<{
+    name: string;
+    source: string;
+    status: string;
+    created_at: string;
+  }>(
+    "select name,source,status,created_at from leads where created_at>=? order by created_at desc",
+    new Date(+now - 7 * 86400000).toISOString(),
+  );
+  const recent = all<Listing & { closed: string; sale: number }>(
+    "select id mls,full_address address,city,subdivision area,list_price price,close_price sale,close_date closed,beds,baths,property_sub_type type,list_date listed,null was,status_changed_at changed from mls_history where status='S' and city='Calgary' and close_price>0 and close_date between ? and ? order by close_date desc,id desc limit 50",
+    ago(27),
+    today,
+  );
+  const sales30 = one<{ n: number }>(
+    "select count(*) n from mls_history where city='Calgary' and status='S' and close_date between ? and ?",
+    ago(29),
+    today,
+  );
+  return {
+    now: now.toISOString(),
+    today,
+    recent,
+    sales30,
+    inventory,
+    series,
+    sold,
+    cuts,
+    newest,
+    searches,
+    deals,
+    tasks,
+    queue,
+    leads,
+  };
+}
