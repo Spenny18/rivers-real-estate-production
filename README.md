@@ -34,8 +34,20 @@ To deploy from a feature branch, use `workflow_dispatch` from the Actions tab.
 ### Manual deploy (fallback)
 
 ```sh
-fly deploy
+npm run deploy
 ```
+
+The project deploy script checks for missing commits from main and rejects
+image, app, and build-file overrides. Both GitHub deployment and ordinary
+`fly deploy` builds use the repository Dockerfile. It runs the TypeScript
+check and full test suite before building production assets. Docker can
+reuse a successful layer for identical inputs. Use
+`npm run deploy -- --build-only --remote-only` to verify without releasing.
+
+These checks apply to this build path. A Fly principal with deployment
+rights can still specify another image or change the build outside the
+script. Keep production deploy credentials limited to trusted release
+automation and account administrators.
 
 ### Required secrets (GitHub repo → Settings → Secrets → Actions)
 

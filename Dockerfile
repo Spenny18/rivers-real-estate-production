@@ -10,6 +10,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       python3 \
       make \
+      unzip \
       g++ \
       ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -20,9 +21,12 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
-# Copy the rest of the source and build.
+# The runtime copies dist from this stage, so a direct Fly build must also
+# pass verification. Keep the test database out of the production volume.
 COPY . .
-RUN npm run build
+RUN npm run check -- --incremental false \
+ && DB_PATH=/tmp/suite.db npm test \
+ && npm run build
 
 # ---- runtime ---------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
