@@ -406,7 +406,7 @@ export function AppShell({
         <div className="p-3 border-t border-sidebar-border">
           <div className="flex items-center gap-3 px-2 py-2">
             <Avatar className="w-8 h-8 border border-sidebar-border">
-              <AvatarImage src={user?.avatar} />
+              <AvatarImage src={user?.avatar ?? undefined} />
               <AvatarFallback className="bg-sidebar-accent text-sidebar-accent-foreground text-[11px]">
                 {user?.name
                   ? user.name
