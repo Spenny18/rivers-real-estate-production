@@ -4,6 +4,7 @@ import { Link, useLocation } from "wouter";
 import { Logo } from "@/components/logo";
 import { useTheme } from "@/components/theme-provider";
 import {
+  ChartNoAxesCombined,
   LayoutDashboard,
   Home,
   Users,
@@ -111,6 +112,7 @@ const primaryNav: NavGroup[] = [
   },
   { label: "Newsletter", icon: Mail, href: "/admin/newsletter" },
   { label: "Marketing", icon: Megaphone, href: "/admin/marketing" },
+  { label: "Intelligence", icon: ChartNoAxesCombined, href: "/admin/intelligence" },
   { label: "Analytics", icon: BarChart3, href: "/admin/analytics" },
   {
     label: "Website",

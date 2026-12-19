@@ -228,6 +228,8 @@ export function registerCrmRoutes(app: Express, deps: { requireAuth: Middleware 
       return res.status(400).json({ message: "This contact has no email address." });
     }
 
+    if (req.body?.expectedRecipient !== undefined && req.body.expectedRecipient !== contact.email)
+      return res.status(409).json({ message: "Recipient changed. Reopen the contact and review the address." });
     const subject = String(req.body?.subject ?? "").trim();
     const text = String(req.body?.body ?? "").trim();
     if (!subject) return res.status(400).json({ message: "Give the email a subject." });

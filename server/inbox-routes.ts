@@ -144,6 +144,8 @@ export function registerInboxRoutes(app: Express, deps: { requireAuth: Middlewar
     const contact = storage.getCrmContact(fubId);
     if (!contact) return res.status(404).json({ message: "Contact not found" });
     const channel = req.body?.channel === "text" ? "text" : "email";
+    if (req.body?.expectedRecipient !== undefined && req.body.expectedRecipient !== (channel === "text" ? contact.phone : contact.email))
+      return res.status(409).json({ message: "Recipient changed. Reopen the contact and review the address." });
     const typed = String(req.body?.body ?? "").trim();
     if (!typed) return res.status(400).json({ message: "The message is empty." });
     // Merge fields ({contact_first_name}, {inquiry_address} …) are filled in

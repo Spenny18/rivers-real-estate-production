@@ -66,6 +66,7 @@ const LeadsPage = lazy(() => import("@/pages/leads"));
 const MlsSyncPage = lazy(() => import("@/pages/mls-sync"));
 const AdminCalendarPage = lazy(() => import("@/pages/admin-calendar"));
 const AdminMarketingPage = lazy(() => import("@/pages/admin-marketing"));
+const IntelligencePage = lazy(() => import("@/pages/admin-intelligence"));
 const AdminAnalyticsPage = lazy(() => import("@/pages/admin-analytics"));
 const AdminSavedSearchesPage = lazy(() => import("@/pages/admin-saved-searches"));
 const AdminCondosPage = lazy(() => import("@/pages/admin-condos"));
@@ -293,6 +294,7 @@ function AppRouter() {
         path="/admin/marketing"
         component={() => <ProtectedRoute component={AdminMarketingPage} />}
       />
+      <Route path="/admin/intelligence" component={() => <ProtectedRoute component={IntelligencePage} />} />
       <Route
         path="/admin/analytics"
         component={() => <ProtectedRoute component={AdminAnalyticsPage} />}

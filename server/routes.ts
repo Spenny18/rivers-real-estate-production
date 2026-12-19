@@ -639,6 +639,8 @@ export async function registerRoutes(
 
     const { registerCrmRoutes } = await import("./crm-routes");
     registerCrmRoutes(app, { requireAuth });
+    const { registerIntelligence } = await import("./intelligence-routes");
+    registerIntelligence(app, requireAuth, sqlite, rateLimit);
 
     // Showings — /api/admin/showings/* and the read-only FUB appointment
     // layer on /admin/calendar. See server/showings.ts.
