@@ -604,7 +604,7 @@ export default function MlsSearchPage() {
     const parts: string[] = [];
     if (f.q) parts.push(`"${f.q}"`);
     if (f.neighbourhood) parts.push(String(f.neighbourhood));
-    if (f.type && f.type !== "any") parts.push(String(f.type));
+    if (f.propertyType && f.propertyType !== "any") parts.push(f.propertyType);
     if (f.beds && f.beds !== "any") parts.push(`${f.beds}+ bd`);
     if (f.minPrice || f.maxPrice) {
       const lo = f.minPrice ? `$${Math.round(Number(f.minPrice) / 1000)}K` : "";

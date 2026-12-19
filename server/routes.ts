@@ -390,7 +390,9 @@ function lookupToken(token: string): number | null {
   }
 }
 
-function resolveUserId(req: Request): number | null {
+// Authentication reads no route params. Leave their types to each Express path.
+type AuthRequest = Pick<Request, "headers" | "session">;
+function resolveUserId(req: AuthRequest): number | null {
   // Prefer Authorization: Bearer <token>
   const auth = req.headers.authorization;
   if (auth && auth.startsWith("Bearer ")) {
@@ -402,7 +404,7 @@ function resolveUserId(req: Request): number | null {
   return null;
 }
 
-function requireAuth(req: Request, res: Response, next: NextFunction) {
+function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
   const userId = resolveUserId(req);
   if (!userId) {
     return res.status(401).json({ message: "Unauthorized" });

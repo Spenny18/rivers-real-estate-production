@@ -1368,6 +1368,11 @@ function HistoryRow({
   onRequestManual,
 }: HistoryRowProps) {
   const r = entry.result;
+  const p = r.parameters;
+  const propertyType = p?.PropertyType ?? p?.property_type;
+  const bedrooms = p?.Bedrooms ?? p?.bedrooms;
+  const bathrooms = p?.Washrooms ?? p?.Bathrooms ?? p?.washrooms;
+  const area = p?.RoomsArea ?? p?.rooms_area;
   const thin = needsRefinement(r);
   return (
     <div className="px-5 py-5">
@@ -1388,37 +1393,23 @@ function HistoryRow({
         )}
       </div>
       <div className="mt-2 flex items-center gap-3 text-[11px] text-muted-foreground flex-wrap">
-        {(r.parameters?.PropertyType ?? r.parameters?.property_type) && (
-          <span>{r.parameters.PropertyType ?? r.parameters.property_type}</span>
-        )}
-        {(r.parameters?.Bedrooms ?? r.parameters?.bedrooms) != null && (
+        {propertyType && <span>{propertyType}</span>}
+        {bedrooms != null && (
           <>
             <span>·</span>
-            <span>{r.parameters.Bedrooms ?? r.parameters.bedrooms} bed</span>
+            <span>{bedrooms} bed</span>
           </>
         )}
-        {(r.parameters?.Washrooms ??
-          r.parameters?.Bathrooms ??
-          r.parameters?.washrooms) != null && (
+        {bathrooms != null && (
           <>
             <span>·</span>
-            <span>
-              {r.parameters.Washrooms ??
-                r.parameters.Bathrooms ??
-                r.parameters.washrooms}{" "}
-              bath
-            </span>
+            <span>{bathrooms} bath</span>
           </>
         )}
-        {(r.parameters?.RoomsArea ?? r.parameters?.rooms_area) != null && (
+        {area != null && (
           <>
             <span>·</span>
-            <span>
-              {(
-                r.parameters.RoomsArea ?? r.parameters.rooms_area
-              ).toLocaleString("en-CA")}{" "}
-              sqft
-            </span>
+            <span>{area.toLocaleString("en-CA")} sqft</span>
           </>
         )}
         {typeof r.confidence === "number" && (
