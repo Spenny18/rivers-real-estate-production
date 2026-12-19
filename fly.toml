@@ -4,7 +4,7 @@
 # Set up the persistent volume once with:
 #   fly volumes create rivers_data --region sea --size 1
 # Then deploy with:
-#   fly deploy
+#   npm run deploy  (dispatches GitHub Actions for protected main)
 
 app = "luxury-homes-calgary"
 # sjc, not sea: the rivers_data volume (production SQLite) lives in sjc and

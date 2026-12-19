@@ -44,3 +44,26 @@ test("Saved searches use their linked contact, not the creating admin", () => {
   assert.equal(s?.name,"Test");
   assert(s && "rows" in s);
 });
+
+test("restricted reader accepts fixed views and rejects other operations", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { gunzipSync } = await import("node:zlib");
+  const read = (payload: unknown) => spawnSync(process.execPath, [
+    "--import", "tsx", "server/dashboard-reader.ts",
+    Buffer.from(JSON.stringify(payload)).toString("base64url"),
+  ], { encoding: "utf8" });
+  const summary = read({view: "crm", input: {view: "summary"}});
+  assert.equal(summary.status, 0, summary.stderr);
+  const report = JSON.parse(gunzipSync(Buffer.from(summary.stdout.trim(), "base64")).toString());
+  assert.equal(report.readOnly, true);
+  assert.equal(typeof report.data.contacts, "number");
+  for (const payload of [
+    {view: "write"},
+    {view: "crm", input: {view: "contacts", sql: "SELECT 1"}},
+    {view: "mls", input: {mls: "invalid!"}},
+  ]) {
+    const denied = read(payload);
+    assert.equal(denied.status, 1);
+    assert.equal(denied.stdout, "");
+  }
+});
