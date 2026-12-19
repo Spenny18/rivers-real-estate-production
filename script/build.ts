@@ -95,6 +95,16 @@ async function buildAll() {
     logLevel: "info",
   });
 
+  // Dedicated read-only command. Bundled without the web server or its startup jobs.
+  await esbuild({
+    entryPoints: ["server/dashboard-reader.ts"],
+    platform: "node",
+    bundle: true,
+    format: "cjs",
+    outfile: "dist/dashboard-reader.cjs",
+    packages: "external",
+  });
+
   // Files the server reads at runtime rather than bundles: the brand fonts
   // the market-report renderer hands to resvg. dist/ is copied wholesale into
   // the image, so they ride along at dist/assets/fonts.

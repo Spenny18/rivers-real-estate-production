@@ -24,36 +24,16 @@ The app runs on http://localhost:5173 (client) with the Express server on
 
 ## Deploy
 
-Pushes to `main` automatically deploy to Fly via the
-`.github/workflows/fly-deploy.yml` Action. The Action calls
-`flyctl deploy --remote-only` so the build runs on Fly's builders, not on
-the GitHub runner.
+Open a pull request targeting main. TypeScript and the full suite must pass.
+Merging triggers Fly Deploy. To redeploy current main, run `npm run deploy`
+or use the Fly Deploy workflow on main. The command only dispatches Actions.
+The image regeneration workflow provides a pull request link in its summary.
 
-To deploy from a feature branch, use `workflow_dispatch` from the Actions tab.
-
-### Manual deploy (fallback)
-
-```sh
-npm run deploy
-```
-
-The project deploy script checks for missing commits from main and rejects
-image, app, and build-file overrides. Both GitHub deployment and ordinary
-`fly deploy` builds use the repository Dockerfile. It runs the TypeScript
-check and full test suite before building production assets. Docker can
-reuse a successful layer for identical inputs. Use
-`npm run deploy -- --build-only --remote-only` to verify without releasing.
-
-These checks apply to this build path. A Fly principal with deployment
-rights can still specify another image or change the build outside the
-script. Keep production deploy credentials limited to trusted release
-automation and account administrators.
-
-### Required secrets (GitHub repo → Settings → Secrets → Actions)
-
-| Secret           | What it's for                                |
-|------------------|----------------------------------------------|
-| `FLY_API_TOKEN`  | Generated via `fly tokens create deploy`     |
+The production environment accepts only the main branch. Its
+`FLY_PRODUCTION_TOKEN` secret is an app-scoped deployment credential.
+Rotate it before expiry and keep it out of repository-wide secrets.
+The Dockerfile independently runs TypeScript and all tests. Use the app's
+limited command token for local dashboard reads, never a deployment token.
 
 ### Required Fly secrets (set with `fly secrets set KEY=val`)
 
