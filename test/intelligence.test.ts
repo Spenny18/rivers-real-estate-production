@@ -68,11 +68,12 @@ test("restricted reader accepts fixed views and rejects other operations", async
   }
 });
 
+const emptyExtras = { mobile: 0, multiFamily: 0, land: 0, commercial: 0, rental: 0, agriculture: 0 };
 test("Calgary sales split by subtype and include exactly 28 local calendar days", () => {
   const today = intelligence(sqlite).today;
   const add = sqlite.prepare(`INSERT INTO mls_history
-    (id,city,status,property_sub_type,close_date,synced_at)
-    VALUES (?, ?, ?, ?, date(?, ?), ?)`);
+    (id,city,status,property_type,property_sub_type,close_date,synced_at)
+    VALUES (?, ?, ?, 'Residential', ?, date(?, ?), ?)`);
   function sale(id: string, type: string | null, days = 0, city = "Calgary", status = "S") {
     add.run(id, city, status, type, today, `-${days} days`, today);
   }
@@ -90,10 +91,10 @@ test("Calgary sales split by subtype and include exactly 28 local calendar days"
   assert.equal(days.length, 2);
   assert.equal(days[0].row, 1);
   assert.deepEqual(days[1], {
-    day: today, n: 6, apartment: 1, row: 1, semi_detached: 1, detached: 1, other: 2,
+    day: today, n: 4, apartment: 1, row: 1, semi_detached: 1, detached: 1, ...emptyExtras, unclassified: 2,
   });
   for (const d of days) {
-    assert.equal(d.n, d.apartment + d.row + d.semi_detached + d.detached + d.other);
+    assert.equal(d.n, d.apartment + d.row + d.semi_detached + d.detached);
   }
 });
 
@@ -102,11 +103,11 @@ test("inventory pairs active Calgary listings with the same class of sold homes 
     sqlite.exec("DELETE FROM mls_history; DELETE FROM mls_listings");
     const today = intelligence(sqlite).today;
     const list = sqlite.prepare(`INSERT INTO mls_listings
-      (id,mls_number,full_address,list_price,city,status,property_sub_type,synced_at,created_at)
-      VALUES (?, 'test', 'Fixture', 100000, ?, ?, ?, ?, ?)`);
+      (id,mls_number,full_address,list_price,city,status,property_type,property_sub_type,synced_at,created_at)
+      VALUES (?, 'test', 'Fixture', 100000, ?, ?, 'Residential', ?, ?, ?)`);
     const sold = sqlite.prepare(`INSERT INTO mls_history
-      (id,city,status,property_sub_type,close_date,synced_at)
-      VALUES (?, ?, ?, ?, date(?, ?), ?)`);
+      (id,city,status,property_type,property_sub_type,close_date,synced_at)
+      VALUES (?, ?, ?, 'Residential', ?, date(?, ?), ?)`);
     const types = ["Apartment", "Row/Townhouse", "Semi Detached (Half Duplex)", "Detached", null];
     types.forEach((type, i) => {
       list.run(String(i), "Calgary", "Active", type, today, today);
@@ -121,7 +122,33 @@ test("inventory pairs active Calgary listings with the same class of sold homes 
     sold.run("9", "Calgary", "X", "Apartment", today, "0 days", today);
     sold.run("10", "Calgary", "S", "Townhouse", today, "0 days", today);
     const { inventory, sales30 } = intelligence(sqlite);
-    assert.deepEqual(sales30, { n: 6, apartment: 1, row: 2, semi_detached: 1, detached: 1, other: 1 });
-    assert.deepEqual(inventory, { n: 6, apartment: 2, row: 1, semi_detached: 1, detached: 1, other: 1, fresh: 0, updated: today });
+    assert.deepEqual(sales30, { n: 5, apartment: 1, row: 2, semi_detached: 1, detached: 1, ...emptyExtras, unclassified: 1 });
+    assert.deepEqual(inventory, { n: 5, apartment: 2, row: 1, semi_detached: 1, detached: 1, ...emptyExtras, unclassified: 1, fresh: 0, updated: today });
+  })();
+});
+
+test("MLS property type takes priority over a residential-looking subtype across all windows", () => {
+  sqlite.transaction(() => {
+    sqlite.exec("DELETE FROM mls_history; DELETE FROM mls_listings");
+    const today = intelligence(sqlite).today;
+    const types = ["Residential", "Multi-Family", "Mobile", "Land", "Commercial", "Rental", "Agri-Business", "Unknown"];
+    for (const type of types) {
+      sqlite.prepare(`INSERT INTO mls_listings
+        (id,mls_number,full_address,list_price,city,status,property_type,property_sub_type,list_date,synced_at,created_at)
+        VALUES (?, ?, 'Fixture', 100000, 'Calgary', 'Active', ?, 'Apartment', ?, ?, ?)`)
+        .run(type, type, type, today, today, today);
+      sqlite.prepare(`INSERT INTO mls_history
+        (id,city,status,property_type,property_sub_type,close_date,close_price,synced_at)
+        VALUES (?, 'Calgary', 'S', ?, 'Apartment', ?, 100000, ?)`)
+        .run(type, type, today, today);
+    }
+    const report = intelligence(sqlite);
+    const counts = { n: 1, apartment: 1, row: 0, semi_detached: 0, detached: 0,
+      mobile: 1, multiFamily: 1, land: 1, commercial: 1, rental: 1, agriculture: 1, unclassified: 1 };
+    assert.deepEqual(report.inventory, { ...counts, fresh: 1, updated: today });
+    assert.deepEqual(report.sales30, counts);
+    assert.deepEqual(report.series, [{ ...counts, day: today }]);
+    assert.deepEqual(report.recent.map(x => x.mls), ["Residential"]);
+    assert.deepEqual(report.newest.map(x => x.mls), ["Residential"]);
   })();
 });

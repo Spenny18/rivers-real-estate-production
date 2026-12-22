@@ -41,31 +41,60 @@ export function intelligence(db: Database.Database) {
   const ago = (n: number) =>
     new Date(Date.parse(today) - 86400000 * n).toISOString().slice(0, 10);
   const base = "from mls_listings where status='Active' and city='Calgary'";
+  // A non-residential record can share a subtype with a home.
+  const category = `CASE lower(trim(property_type))
+    WHEN 'residential' THEN ${CLASS_SQL}
+    WHEN 'mobile' THEN 'mobile'
+    WHEN 'multi-family' THEN 'multiFamily'
+    WHEN 'land' THEN 'land'
+    WHEN 'commercial' THEN 'commercial'
+    WHEN 'rental' THEN 'rental'
+    WHEN 'agri-business' THEN 'agriculture'
+  END`;
+  const homes = "cls IN ('apartment','row','semi_detached','detached')";
+  const residential = `lower(trim(property_type))='residential' AND (${CLASS_SQL}) IS NOT NULL`;
   const fields =
     "mls_number mls,full_address address,city,subdivision area,list_price price,previous_price was,beds,baths,property_sub_type type,list_date listed,price_changed_at changed";
 
   // Use the same mutually exclusive classes for active supply and both sales windows.
   type Counts = Record<
-    "n" | "apartment" | "row" | "semi_detached" | "detached" | "other",
+    | "n"
+    | "apartment"
+    | "row"
+    | "semi_detached"
+    | "detached"
+    | "unclassified"
+    | "mobile"
+    | "multiFamily"
+    | "land"
+    | "commercial"
+    | "rental"
+    | "agriculture",
     number
   >;
-  const counts = `count(*) AS n,
+  const counts = `count(*) FILTER (WHERE ${homes}) AS n,
         count(*) FILTER (WHERE cls = 'apartment') AS apartment,
         count(*) FILTER (WHERE cls = 'row') AS row,
         count(*) FILTER (WHERE cls = 'semi_detached') AS semi_detached,
         count(*) FILTER (WHERE cls = 'detached') AS detached,
-        count(*) FILTER (WHERE cls IS NULL) AS other`;
+        count(*) FILTER (WHERE cls = 'mobile') AS mobile,
+        count(*) FILTER (WHERE cls = 'multiFamily') AS multiFamily,
+        count(*) FILTER (WHERE cls = 'land') AS land,
+        count(*) FILTER (WHERE cls = 'commercial') AS commercial,
+        count(*) FILTER (WHERE cls = 'rental') AS rental,
+        count(*) FILTER (WHERE cls = 'agriculture') AS agriculture,
+        count(*) FILTER (WHERE cls IS NULL) AS unclassified`;
   const inventory = one<Counts & { updated: string; fresh: number }>(
     `SELECT ${counts}, max(synced_at) updated,
-        count(*) FILTER (WHERE list_date BETWEEN ? AND ?) fresh
-      FROM (SELECT list_date, synced_at, ${CLASS_SQL} AS cls ${base})`,
+        count(*) FILTER (WHERE ${homes} AND list_date BETWEEN ? AND ?) fresh
+      FROM (SELECT list_date, synced_at, ${category} AS cls ${base})`,
     ago(6),
     today,
   );
   const series = all<Counts & { day: string }>(
     `SELECT day, ${counts}
       FROM (
-        SELECT close_date AS day, ${CLASS_SQL} AS cls
+        SELECT close_date AS day, ${category} AS cls
         FROM mls_history
         WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
       )
@@ -81,6 +110,7 @@ export function intelligence(db: Database.Database) {
       fields +
       " " +
       base +
+      ` and ${residential}` +
       " and previous_price>list_price and list_price>0 and price_changed_at>=? order by price_changed_at desc limit 50",
     new Date(+now - 7 * 86400000).toISOString(),
   );
@@ -89,6 +119,7 @@ export function intelligence(db: Database.Database) {
       fields +
       " " +
       base +
+      ` and ${residential}` +
       " and list_date between ? and ? order by list_date desc,mls_number desc limit 50",
     ago(6),
     today,
@@ -179,13 +210,13 @@ select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.ki
     new Date(+now - 7 * 86400000).toISOString(),
   );
   const recent = all<Listing & { closed: string; sale: number }>(
-    "select id mls,full_address address,city,subdivision area,list_price price,close_price sale,close_date closed,beds,baths,property_sub_type type,list_date listed,null was,status_changed_at changed from mls_history where status='S' and city='Calgary' and close_price>0 and close_date between ? and ? order by close_date desc,id desc limit 50",
+    `select id mls,full_address address,city,subdivision area,list_price price,close_price sale,close_date closed,beds,baths,property_sub_type type,list_date listed,null was,status_changed_at changed from mls_history where status='S' and city='Calgary' and ${residential} and close_price>0 and close_date between ? and ? order by close_date desc,id desc limit 50`,
     ago(27),
     today,
   );
   const sales30 = one<Counts>(
     `SELECT ${counts} FROM (
-      SELECT ${CLASS_SQL} AS cls FROM mls_history
+      SELECT ${category} AS cls FROM mls_history
       WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
     )`,
     ago(29),

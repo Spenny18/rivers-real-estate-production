@@ -36,8 +36,17 @@ const saleTypes = [
   ["row", "Townhouse"],
   ["semi_detached", "Semi-detached"],
   ["detached", "Detached"],
-  ["other", "Other"],
-  ["n", "All sales"],
+
+  ["n", "Residential total"],
+] as const;
+const additionalTypes = [
+  ["mobile", "Mobile homes"],
+  ["multiFamily", "Multi-family"],
+  ["land", "Land"],
+  ["commercial", "Commercial"],
+  ["rental", "Rentals"],
+  ["agriculture", "Agricultural"],
+  ["unclassified", "Unclassified"],
 ] as const;
 type SaleType = (typeof saleTypes)[number][0];
 
@@ -283,7 +292,7 @@ export default function Intelligence() {
         icon: ScanSearch,
       },
       {
-        label: "Active in Calgary",
+        label: "Active Calgary homes",
         value: r.inventory.n,
         sub: (r.inventory.fresh || 0) + " listed in 7 days",
         icon: House,
@@ -307,7 +316,7 @@ export default function Intelligence() {
         .slice(start, end)
         .reduce((sum, d) => sum + (d.counts?.[key] ?? 0), 0);
     const hasBreakdown = r.series.every((d) => d.apartment !== undefined);
-    const rows = saleTypes.filter(([key]) => key !== "other" || total(key) > 0);
+    const rows = saleTypes;
     const active =
       tab === 3 && hasBreakdown
         ? rows.find(([key]) => key === saleType)
@@ -318,9 +327,80 @@ export default function Intelligence() {
       n: counts?.[selected] ?? 0,
     }));
     const max = Math.max(...bars.map((x) => x.n));
+    const inventoryTable = (
+      types: typeof saleTypes | typeof additionalTypes,
+      caption: string,
+    ) => (
+      <>
+        <table
+          aria-label={caption}
+          className="w-full text-right text-xs sm:text-sm tabular-nums"
+        >
+          <thead className="text-xs text-muted-foreground">
+            <tr>
+              <th scope="col" className="text-left pl-2 pb-2 font-medium">
+                Type
+              </th>
+              <th scope="col" className="pb-2 font-medium">
+                Active
+                <br />
+                listings
+              </th>
+              <th scope="col" className="pb-2 font-medium">
+                Sales
+                <br />
+                30 days
+              </th>
+              <th scope="col" className="pb-2 pr-2 font-medium">
+                Months
+                <br />
+                of supply
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {types.map(([key, label]) => {
+              const activeCount = r.inventory[key];
+              const sales = r.sales30[key];
+              if (key === "unclassified" && !activeCount && !sales) return null;
+              const city = key === "n";
+              return (
+                <tr
+                  key={key}
+                  className={
+                    city ? "border-t bg-muted font-semibold" : "border-t"
+                  }
+                >
+                  <th
+                    scope="row"
+                    className={`py-3 pl-2 text-left ${city ? "font-semibold" : "font-medium"}`}
+                  >
+                    {label}
+                  </th>
+                  <td>{activeCount.toLocaleString("en-CA")}</td>
+                  <td>{sales.toLocaleString("en-CA")}</td>
+                  <td className="pr-2 font-semibold">
+                    {sales ? (activeCount / sales).toFixed(1) : "—"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {types.some(
+          ([key]) =>
+            r.sales30[key] === 0 &&
+            (key !== "unclassified" || r.inventory.unclassified > 0),
+        ) && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            — No closed sales in this period.
+          </p>
+        )}
+      </>
+    );
     const chart = (
       <Panel
-        title="Calgary sales"
+        title="Calgary residential sales"
         sub={`${selected === "n" ? "Closed sales" : active?.[1] + " sales"} by day · 28 days including today`}
         action={!tab && jump(3, "Market")}
       >
@@ -578,7 +658,7 @@ export default function Intelligence() {
           <div className="space-y-5">
             {chart}
             <Panel
-              title="Recent Calgary sales"
+              title="Recent Calgary residential sales"
               sub="Latest 50 closings within 28 days. Verify comparability before using a sale."
             >
               {r.recent.map((x) => (
@@ -600,83 +680,33 @@ export default function Intelligence() {
           <div className="space-y-5">
             {direct}
             <Panel
-              title="Calgary inventory"
+              title="Calgary residential inventory"
               sub="Months of supply equals active listings divided by closed sales in the last 30 calendar days, including today."
             >
-              <table
-                aria-label="Calgary inventory by property type"
-                className="w-full text-right text-xs sm:text-sm tabular-nums"
-              >
-                <thead className="text-xs text-muted-foreground">
-                  <tr>
-                    <th scope="col" className="text-left pl-2 pb-2 font-medium">
-                      Type
-                    </th>
-                    <th scope="col" className="pb-2 font-medium">
-                      Active
-                      <br />
-                      listings
-                    </th>
-                    <th scope="col" className="pb-2 font-medium">
-                      Sales
-                      <br />
-                      30 days
-                    </th>
-                    <th scope="col" className="pb-2 pr-2 font-medium">
-                      Months
-                      <br />
-                      of supply
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {saleTypes.map(([key, label]) => {
-                    const activeCount = r.inventory[key];
-                    const sales = r.sales30[key];
-                    if (key === "other" && !activeCount && !sales) return null;
-                    const city = key === "n";
-                    return (
-                      <tr
-                        key={key}
-                        className={
-                          city ? "border-t bg-muted font-semibold" : "border-t"
-                        }
-                      >
-                        <th
-                          scope="row"
-                          className={`py-3 pl-2 text-left ${city ? "font-semibold" : "font-medium"}`}
-                        >
-                          {city ? "All Calgary" : label}
-                        </th>
-                        <td>{activeCount.toLocaleString("en-CA")}</td>
-                        <td>{sales.toLocaleString("en-CA")}</td>
-                        <td className="pr-2 font-semibold">
-                          {sales ? (activeCount / sales).toFixed(1) : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {saleTypes.some(
-                ([key]) =>
-                  r.sales30[key] === 0 &&
-                  (key !== "other" || r.inventory.other > 0),
-              ) && (
-                <p className="mt-3 text-xs text-muted-foreground">
-                  — No closed sales in this period.
+              {inventoryTable(saleTypes, "Calgary residential inventory")}
+              <details className="mt-4 border-t pt-3">
+                <summary className="cursor-pointer font-medium">
+                  Additional property categories
+                </summary>
+                <p className="my-3 text-xs text-muted-foreground">
+                  Excluded from residential totals. Sales cover the same 30
+                  days.
                 </p>
-              )}
+                {inventoryTable(
+                  additionalTypes,
+                  "Additional Calgary inventory",
+                )}
+              </details>
             </Panel>
             <Panel
               title="Price reductions"
-              sub="Latest 50 Calgary reductions in 7 days."
+              sub="Latest 50 Calgary home price reductions in 7 days."
             >
               {properties(r.cuts, true)}
             </Panel>
             <Panel
               title="New inventory"
-              sub="Latest 50 active Calgary listings in 7 days."
+              sub="Latest 50 active Calgary homes in 7 days."
             >
               {properties(r.newest)}
             </Panel>
