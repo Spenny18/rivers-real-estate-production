@@ -1,3 +1,4 @@
+import { CLASS_SQL } from "./property-class-sql";
 import type Database from "better-sqlite3";
 type Listing = {
   mls: string;
@@ -49,8 +50,27 @@ export function intelligence(db: Database.Database) {
     ago(6),
     today,
   );
-  const series = all<{ day: string; n: number }>(
-    "select close_date day,count(*) n from mls_history where city='Calgary' and status='S' and close_date between ? and ? group by close_date order by close_date",
+  const series = all<{
+    day: string;
+    n: number;
+    apartment: number;
+    row: number;
+    semi_detached: number;
+    detached: number;
+    other: number;
+  }>(
+    `SELECT day, count(*) AS n,
+        count(*) FILTER (WHERE cls = 'apartment') AS apartment,
+        count(*) FILTER (WHERE cls = 'row') AS row,
+        count(*) FILTER (WHERE cls = 'semi_detached') AS semi_detached,
+        count(*) FILTER (WHERE cls = 'detached') AS detached,
+        count(*) FILTER (WHERE cls IS NULL) AS other
+      FROM (
+        SELECT close_date AS day, ${CLASS_SQL} AS cls
+        FROM mls_history
+        WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
+      )
+      GROUP BY day ORDER BY day`,
     ago(27),
     today,
   );

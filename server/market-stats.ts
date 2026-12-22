@@ -27,6 +27,7 @@
 // Anything else the feed carries (land, mobile, commercial) is left out of
 // every class including "all".
 
+import { CLASS_SQL } from "./property-class-sql";
 import { sqlite } from "./storage";
 import { featureDataSql, filterSql, matchCriteria, matchScore, placeOnly, pointsSql, usesMap, withoutMap, type ReportFilters } from "./report-filters";
 
@@ -77,18 +78,6 @@ export interface MonthStats {
 
 /** Below this a "sale" is a data-entry error (the feed has $8 closings). */
 const MIN_SANE_PRICE = 25_000;
-
-/**
- * The board's four classes, from the feed's PropertySubType. Order matters:
- * "Semi Detached (Half Duplex)" contains "detached".
- */
-const CLASS_SQL = `
-  CASE
-    WHEN lower(property_sub_type) LIKE '%apartment%' THEN 'apartment'
-    WHEN lower(property_sub_type) LIKE '%row%' OR lower(property_sub_type) LIKE '%townhouse%' THEN 'row'
-    WHEN lower(property_sub_type) LIKE '%semi%' OR lower(property_sub_type) LIKE '%duplex%' THEN 'semi_detached'
-    WHEN lower(property_sub_type) LIKE '%detached%' THEN 'detached'
-  END`;
 
 export function classify(propertySubType: string | null | undefined): PropertyClass | null {
   const s = (propertySubType ?? "").toLowerCase();
