@@ -96,3 +96,32 @@ test("Calgary sales split by subtype and include exactly 28 local calendar days"
     assert.equal(d.n, d.apartment + d.row + d.semi_detached + d.detached + d.other);
   }
 });
+
+test("inventory pairs active Calgary listings with the same class of sold homes over 30 days", () => {
+  sqlite.transaction(() => {
+    sqlite.exec("DELETE FROM mls_history; DELETE FROM mls_listings");
+    const today = intelligence(sqlite).today;
+    const list = sqlite.prepare(`INSERT INTO mls_listings
+      (id,mls_number,full_address,list_price,city,status,property_sub_type,synced_at,created_at)
+      VALUES (?, 'test', 'Fixture', 100000, ?, ?, ?, ?, ?)`);
+    const sold = sqlite.prepare(`INSERT INTO mls_history
+      (id,city,status,property_sub_type,close_date,synced_at)
+      VALUES (?, ?, ?, ?, date(?, ?), ?)`);
+    const types = ["Apartment", "Row/Townhouse", "Semi Detached (Half Duplex)", "Detached", null];
+    types.forEach((type, i) => {
+      list.run(String(i), "Calgary", "Active", type, today, today);
+      sold.run(String(i), "Calgary", "S", type, today, "-29 days", today);
+    });
+    list.run("6", "Calgary", "Active", "Apartment", today, today);
+    list.run("7", "Calgary", "Removed", "Townhouse", today, today);
+    list.run("8", "Airdrie", "Active", "Detached", today, today);
+    sold.run("6", "Calgary", "S", "Detached", today, "-30 days", today);
+    sold.run("7", "Calgary", "S", "Detached", today, "+1 day", today);
+    sold.run("8", "Airdrie", "S", "Detached", today, "0 days", today);
+    sold.run("9", "Calgary", "X", "Apartment", today, "0 days", today);
+    sold.run("10", "Calgary", "S", "Townhouse", today, "0 days", today);
+    const { inventory, sales30 } = intelligence(sqlite);
+    assert.deepEqual(sales30, { n: 6, apartment: 1, row: 2, semi_detached: 1, detached: 1, other: 1 });
+    assert.deepEqual(inventory, { n: 6, apartment: 2, row: 1, semi_detached: 1, detached: 1, other: 1, fresh: 0, updated: today });
+  })();
+});

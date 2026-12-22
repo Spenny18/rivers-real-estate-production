@@ -44,27 +44,26 @@ export function intelligence(db: Database.Database) {
   const fields =
     "mls_number mls,full_address address,city,subdivision area,list_price price,previous_price was,beds,baths,property_sub_type type,list_date listed,price_changed_at changed";
 
-  const inventory = one<{ n: number; updated: string; fresh: number }>(
-    "select count(*) n,max(synced_at) updated,sum(list_date>=? and list_date<=?) fresh " +
-      base,
-    ago(6),
-    today,
-  );
-  const series = all<{
-    day: string;
-    n: number;
-    apartment: number;
-    row: number;
-    semi_detached: number;
-    detached: number;
-    other: number;
-  }>(
-    `SELECT day, count(*) AS n,
+  // Use the same mutually exclusive classes for active supply and both sales windows.
+  type Counts = Record<
+    "n" | "apartment" | "row" | "semi_detached" | "detached" | "other",
+    number
+  >;
+  const counts = `count(*) AS n,
         count(*) FILTER (WHERE cls = 'apartment') AS apartment,
         count(*) FILTER (WHERE cls = 'row') AS row,
         count(*) FILTER (WHERE cls = 'semi_detached') AS semi_detached,
         count(*) FILTER (WHERE cls = 'detached') AS detached,
-        count(*) FILTER (WHERE cls IS NULL) AS other
+        count(*) FILTER (WHERE cls IS NULL) AS other`;
+  const inventory = one<Counts & { updated: string; fresh: number }>(
+    `SELECT ${counts}, max(synced_at) updated,
+        count(*) FILTER (WHERE list_date BETWEEN ? AND ?) fresh
+      FROM (SELECT list_date, synced_at, ${CLASS_SQL} AS cls ${base})`,
+    ago(6),
+    today,
+  );
+  const series = all<Counts & { day: string }>(
+    `SELECT day, ${counts}
       FROM (
         SELECT close_date AS day, ${CLASS_SQL} AS cls
         FROM mls_history
@@ -184,8 +183,11 @@ select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.ki
     ago(27),
     today,
   );
-  const sales30 = one<{ n: number }>(
-    "select count(*) n from mls_history where city='Calgary' and status='S' and close_date between ? and ?",
+  const sales30 = one<Counts>(
+    `SELECT ${counts} FROM (
+      SELECT ${CLASS_SQL} AS cls FROM mls_history
+      WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
+    )`,
     ago(29),
     today,
   );
