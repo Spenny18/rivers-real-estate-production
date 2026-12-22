@@ -67,3 +67,32 @@ test("restricted reader accepts fixed views and rejects other operations", async
     assert.equal(denied.stdout, "");
   }
 });
+
+test("Calgary sales split by subtype and include exactly 28 local calendar days", () => {
+  const today = intelligence(sqlite).today;
+  const add = sqlite.prepare(`INSERT INTO mls_history
+    (id,city,status,property_sub_type,close_date,synced_at)
+    VALUES (?, ?, ?, ?, date(?, ?), ?)`);
+  function sale(id: string, type: string | null, days = 0, city = "Calgary", status = "S") {
+    add.run(id, city, status, type, today, `-${days} days`, today);
+  }
+  sale("a", "Apartment");
+  sale("b", "Row/Townhouse");
+  sale("c", "Semi Detached (Half Duplex)");
+  sale("d", "Detached");
+  sale("e", "Land");
+  sale("f", null);
+  sale("g", "Townhouse", 27);
+  sale("h", "Row", 28);
+  sale("i", "Detached", 0, "Airdrie");
+  sale("j", "Detached", 0, "Calgary", "X");
+  const days = intelligence(sqlite).series;
+  assert.equal(days.length, 2);
+  assert.equal(days[0].row, 1);
+  assert.deepEqual(days[1], {
+    day: today, n: 6, apartment: 1, row: 1, semi_detached: 1, detached: 1, other: 2,
+  });
+  for (const d of days) {
+    assert.equal(d.n, d.apartment + d.row + d.semi_detached + d.detached + d.other);
+  }
+});

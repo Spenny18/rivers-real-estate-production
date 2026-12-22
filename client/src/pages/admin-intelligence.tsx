@@ -31,6 +31,16 @@ type Report = ReturnType<typeof intelligence>;
 type Person = Report["queue"][number];
 type Property = Report["newest"][number];
 const url = "/api/admin/intelligence";
+const saleTypes = [
+  ["apartment", "Apartment"],
+  ["row", "Townhouse"],
+  ["semi_detached", "Semi-detached"],
+  ["detached", "Detached"],
+  ["other", "Other"],
+  ["n", "All sales"],
+] as const;
+type SaleType = (typeof saleTypes)[number][0];
+
 const tabs = [
   "Morning briefing",
   "Lead intelligence",
@@ -149,6 +159,7 @@ function Check({ id, close }: { id: string; close: () => void }) {
   );
 }
 export default function Intelligence() {
+  const [saleType, setSaleType] = useState<SaleType>("n");
   const [target, setTarget] = useState<ActionTarget | null>(null);
   const [tab, setTab] = useState(0),
     [filter, setFilter] = useState("All"),
@@ -284,29 +295,43 @@ export default function Intelligence() {
         icon: BriefcaseBusiness,
       },
     ];
+    const byDay = new Map(r.series.map((x) => [x.day, x]));
     const days = Array.from({ length: 28 }, (_, i) => {
       const day = new Date(Date.parse(r.today) - (27 - i) * 86400000)
         .toISOString()
         .slice(0, 10);
-      return { day, n: r.series.find((x) => x.day === day)?.n || 0 };
+      return { day, counts: byDay.get(day) };
     });
-    const total = (i: number) =>
-      days.slice(i, i + 7).reduce((a, b) => a + b.n, 0);
-    const max = Math.max(1, ...days.map((x) => x.n));
+    const total = (key: SaleType, start = 0, end = 28) =>
+      days
+        .slice(start, end)
+        .reduce((sum, d) => sum + (d.counts?.[key] ?? 0), 0);
+    const hasBreakdown = r.series.every((d) => d.apartment !== undefined);
+    const rows = saleTypes.filter(([key]) => key !== "other" || total(key) > 0);
+    const active =
+      tab === 3 && hasBreakdown
+        ? rows.find(([key]) => key === saleType)
+        : undefined;
+    const selected = active?.[0] ?? "n";
+    const bars = days.map(({ day, counts }) => ({
+      day,
+      n: counts?.[selected] ?? 0,
+    }));
+    const max = Math.max(...bars.map((x) => x.n));
     const chart = (
       <Panel
         title="Calgary sales"
-        sub="Closed sales by day · 28 days including today"
+        sub={`${selected === "n" ? "Closed sales" : active?.[1] + " sales"} by day · 28 days including today`}
         action={!tab && jump(3, "Market")}
       >
         <div className="text-3xl font-serif">
-          {total(21)}{" "}
+          {total(selected, 21)}{" "}
           <span className="text-xs font-sans text-muted-foreground">
-            last 7 days · {total(14)} prior week
+            last 7 days · {total(selected, 14, 21)} prior week
           </span>
         </div>
         <div className="flex h-32 gap-1 items-end mt-4 border-b">
-          {days.map((x, i) => (
+          {bars.map((x, i) => (
             <div
               key={x.day}
               title={x.day + " · " + x.n + " sales"}
@@ -314,7 +339,7 @@ export default function Intelligence() {
                 "flex-1 rounded-t-sm " +
                 (i < 21 ? "bg-foreground/25" : "bg-foreground")
               }
-              style={{ height: Math.max(1, (x.n / max) * 100) + "%" }}
+              style={{ height: (max ? (x.n / max) * 100 : 0) + "%" }}
             />
           ))}
         </div>
@@ -323,6 +348,62 @@ export default function Intelligence() {
           <span>Peak {max}</span>
           <span>{r.today}</span>
         </div>
+        {tab === 3 && hasBreakdown && (
+          <div className="mt-5 border-t pt-4">
+            <h3 className="text-sm font-semibold">Sales by property type</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Select a row to chart its daily sales.
+            </p>
+            <table
+              className="mt-3 w-full text-right text-xs sm:text-sm tabular-nums"
+              aria-label="City of Calgary closed sales"
+            >
+              <thead className="text-xs text-muted-foreground">
+                <tr>
+                  <th scope="col" className="text-left py-2 pl-2 font-medium">
+                    Type
+                  </th>
+                  <th scope="col" className="font-medium">
+                    Last 7 days
+                  </th>
+                  <th scope="col" className="font-medium">
+                    Prior week
+                  </th>
+                  <th scope="col" className="pr-2 font-medium">
+                    28 days
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([key, label]) => (
+                  <tr
+                    key={key}
+                    onClick={() => setSaleType(key)}
+                    className={`cursor-pointer border-t hover:bg-muted ${selected === key ? "bg-muted" : ""} ${key === "n" ? "font-semibold" : ""}`}
+                  >
+                    <th scope="row" className="text-left font-medium">
+                      <button
+                        type="button"
+                        aria-pressed={selected === key}
+                        onClick={() => setSaleType(key)}
+                        className="flex items-center gap-2 py-3 pl-2 text-left"
+                      >
+                        <span
+                          aria-hidden
+                          className={`size-2 shrink-0 rounded-full border border-foreground/40 ${selected === key ? "bg-foreground" : ""}`}
+                        />
+                        {label}
+                      </button>
+                    </th>
+                    <td>{total(key, 21)}</td>
+                    <td>{total(key, 14, 21)}</td>
+                    <td className="pr-2">{total(key)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         <div className="mt-4 text-xs">
           Today is partial · Latest sold record sync{" "}
           {date(r.sold.updated, true)}
