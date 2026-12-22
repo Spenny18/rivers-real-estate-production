@@ -601,15 +601,72 @@ export default function Intelligence() {
             {direct}
             <Panel
               title="Calgary inventory"
-              sub="Active listings divided by sales in the last 30 calendar days."
+              sub="Months of supply equals active listings divided by closed sales in the last 30 calendar days, including today."
             >
-              <strong>
-                {r.sales30.n
-                  ? (r.inventory.n / r.sales30.n).toFixed(1) +
-                    " months of supply"
-                  : "Insufficient sales data"}
-              </strong>{" "}
-              · {r.sales30.n} sales
+              <table
+                aria-label="Calgary inventory by property type"
+                className="w-full text-right text-xs sm:text-sm tabular-nums"
+              >
+                <thead className="text-xs text-muted-foreground">
+                  <tr>
+                    <th scope="col" className="text-left pl-2 pb-2 font-medium">
+                      Type
+                    </th>
+                    <th scope="col" className="pb-2 font-medium">
+                      Active
+                      <br />
+                      listings
+                    </th>
+                    <th scope="col" className="pb-2 font-medium">
+                      Sales
+                      <br />
+                      30 days
+                    </th>
+                    <th scope="col" className="pb-2 pr-2 font-medium">
+                      Months
+                      <br />
+                      of supply
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {saleTypes.map(([key, label]) => {
+                    const activeCount = r.inventory[key];
+                    const sales = r.sales30[key];
+                    if (key === "other" && !activeCount && !sales) return null;
+                    const city = key === "n";
+                    return (
+                      <tr
+                        key={key}
+                        className={
+                          city ? "border-t bg-muted font-semibold" : "border-t"
+                        }
+                      >
+                        <th
+                          scope="row"
+                          className={`py-3 pl-2 text-left ${city ? "font-semibold" : "font-medium"}`}
+                        >
+                          {city ? "All Calgary" : label}
+                        </th>
+                        <td>{activeCount.toLocaleString("en-CA")}</td>
+                        <td>{sales.toLocaleString("en-CA")}</td>
+                        <td className="pr-2 font-semibold">
+                          {sales ? (activeCount / sales).toFixed(1) : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {saleTypes.some(
+                ([key]) =>
+                  r.sales30[key] === 0 &&
+                  (key !== "other" || r.inventory.other > 0),
+              ) && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  — No closed sales in this period.
+                </p>
+              )}
             </Panel>
             <Panel
               title="Price reductions"
