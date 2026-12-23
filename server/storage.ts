@@ -3863,6 +3863,7 @@ export class DatabaseStorage implements IStorage {
     filters?: any;
     daysBack?: number;
     since?: string;
+    previewPage?: number;
   }): {
     newListings: number;
     sold: number;
@@ -3870,6 +3871,10 @@ export class DatabaseStorage implements IStorage {
     priceReductions: number;
     averageListPrice: number;
     averageSoldPrice: number;
+    activePreview?: {
+      total: number;
+      items: Pick<MlsListing, "id" | "mlsNumber" | "fullAddress" | "city" | "subdivision" | "listPrice" | "propertySubType" | "beds" | "baths" | "heroImage">[];
+    };
     samples: {
       newListings: any[];
       priceReductions: any[];
@@ -3931,9 +3936,22 @@ export class DatabaseStorage implements IStorage {
     const districts = csvFilter(f.districts);
     if (districts.length) where.push(inArray(mlsListings.district, districts));
 
-    const candidates = where.length
-      ? db.select().from(mlsListings).where(and(...where)!).all()
-      : db.select().from(mlsListings).all();
+    const keyword = strFilter(f.q);
+    if (keyword) {
+      const q = `%${keyword}%`;
+      where.push(or(like(mlsListings.fullAddress, q), like(mlsListings.neighbourhood, q),
+        like(mlsListings.mlsNumber, q), like(mlsListings.description, q)));
+    }
+
+    // Avoid loading raw feed payloads and galleries for broad searches.
+    const m = mlsListings;
+    const candidates = db.select({
+      id: m.id, mlsNumber: m.mlsNumber, fullAddress: m.fullAddress, city: m.city,
+      subdivision: m.subdivision, listPrice: m.listPrice, propertySubType: m.propertySubType,
+      beds: m.beds, baths: m.baths, heroImage: m.heroImage, status: m.status,
+      createdAt: m.createdAt, soldPrice: m.soldPrice, removedAt: m.removedAt,
+      removedReason: m.removedReason, neighbourhood: m.neighbourhood, syncedAt: m.syncedAt, sqft: m.sqft,
+    }).from(m).where(and(...where)).all();
 
     const candidateIds = new Set(candidates.map((c) => c.id));
 
@@ -3994,7 +4012,17 @@ export class DatabaseStorage implements IStorage {
     const avg = (arr: number[]) =>
       arr.length === 0 ? 0 : Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
 
+    const page = opts.previewPage;
+    const activePreview = page === undefined ? undefined : {
+      total: activePrices.length,
+      items: candidates.filter(l => l.status === "Active")
+        .sort((a,b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
+        .slice(page * 12, (page + 1) * 12)
+        .map(({id, mlsNumber, fullAddress, city, subdivision, listPrice, propertySubType, beds, baths, heroImage}) =>
+          ({id, mlsNumber, fullAddress, city, subdivision, listPrice, propertySubType, beds, baths, heroImage})),
+    };
     return {
+      ...(activePreview && {activePreview}),
       newListings: newListings.length,
       sold: sold.length,
       terminated: terminated.length,

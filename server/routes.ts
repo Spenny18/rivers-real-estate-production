@@ -1596,6 +1596,16 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/admin/property-alerts/preview", requireAuth,
+    rateLimit({ windowMs: 60000, max: 40, key: "draft-alert-preview" }),
+    async (req, res) => {
+      res.set("Cache-Control", "private, no-store");
+      const { previewDraft } = await import("./lead-alert-cron");
+      const result = previewDraft(req.body);
+      if (!result) return res.status(400).json({ message: "Invalid alert filters." });
+      res.json(result);
+    });
+
   // GET /api/saved-searches/:id/preview — render the email HTML for this
   // saved search WITHOUT sending. Returns text/html so the admin can pop it
   // open in a new tab. Optional ?mode=json returns metadata + html as JSON.

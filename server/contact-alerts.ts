@@ -170,7 +170,7 @@ const FILTER_KEYS = [
   "maxSqft",
 ] as const;
 
-function cleanFilters(input: unknown): Record<string, string | number> {
+export function cleanFilters(input: unknown): Record<string, string | number> {
   const src = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const out: Record<string, string | number> = {};
   for (const k of FILTER_KEYS) {

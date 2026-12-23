@@ -170,3 +170,29 @@ test("the one-time fix resets created_at from the MLS list date", async () => {
   alert();
   assert.equal((await runInstantAlerts()).sent, 0);
 });
+
+test("draft preview pages active matches, shows the manual email window and never saves or sends", async () => {
+  const { previewDraft } = await import("../server/lead-alert-cron");
+  for (let i = 0; i < 14; i++) listing("D" + i, {price:620000, createdAt: ago(i * 240)});
+  listing("Above", {price:620001});
+  listing("Other", {price:500000, hood:"Bowness"});
+  sqlite.exec("UPDATE mls_listings SET city='Calgary', beds=4, property_sub_type='Detached', subdivision=neighbourhood");
+  const input = {filters:{maxPrice:620000, beds:"4", cities:"Calgary", subdivisions:"Aspen Woods",
+    propertySubTypes:"Detached,Semi Detached (Half Duplex)"}, frequency:"instant"};
+  const changes = () => sqlite.prepare("select total_changes() as n").get();
+  const before = changes();
+  const first = previewDraft(input)!;
+  assert.equal(first.activePreview.total,14);
+  assert.equal(first.activePreview.items.length,12);
+  assert.equal(first.newListings,6);
+  assert.equal(first.daysBack,1);
+  const second = previewDraft({...input, page:1})!;
+  assert.equal(second.activePreview.items.length,2);
+  assert.equal(new Set([...first.activePreview.items,...second.activePreview.items].map(l=>l.id)).size,14);
+  assert.equal(previewDraft({...input, frequency:"weekly",alertType:"snapshot"})!.newListings,14);
+  assert.equal(previewDraft({...input, filters:{...input.filters,q:"D13"}})!.activePreview.total,1);
+  assert.equal(previewDraft({...input, filters:{...input.filters,beds:"5"}})!.activePreview.total,0);
+  assert.equal(previewDraft({...input,page:-1}),null);
+  assert.deepEqual(changes(),before);
+  assert.equal(emails.length,0);
+});
