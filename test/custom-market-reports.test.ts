@@ -11,7 +11,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "custom-reports-"));
 process.env.DB_PATH = path.join(dir, "test.db");
 
 const { storage, sqlite } = await import("../server/storage");
-const { monthStats, matchSummary, matchedHomes, currentPeriod, shiftPeriod, annualMedians } = await import("../server/market-stats");
+const { comparableBounds, monthStats, matchSummary, matchedHomes, currentPeriod, shiftPeriod, annualMedians } = await import("../server/market-stats");
 const { parseFilters, filtersKey, describeFilters, distanceKm, filterSql, matchScore, withoutPlace } = await import("../server/report-filters");
 const { parseReportRequest, storedName, displayName, addPreset, listPresets } = await import("../server/market-report-store");
 const { normalizeHistoryRow } = await import("../server/rets-history-sync");
@@ -422,4 +422,30 @@ test("the homes list also shows pending and expired homes, which don't change th
   const s = matchSummary(scope, "detached");
   assert.equal(s.sales, 1);
   assert.equal(s.active, 1);
+});
+
+test("comparable dates roll through today in Calgary and preserve explicit report periods", () => {
+  const now = new Date("2026-12-24T02:00:00Z");
+  assert.deepEqual(comparableBounds(12, undefined, now), { start: "2025-12-24", end: "2026-12-23" });
+  assert.deepEqual(comparableBounds(12, "2026-11", now), { start: "2025-12-01", end: "2026-11-30" });
+});
+
+test("a current-month termination appears in comparable homes and can be found and included by MLS", () => {
+  const listing = {
+    ...sale({ price: 2_500_000, subdivision: "Springbank Hill", year: 2026, sqft: 4008.94 }),
+    id: "A2351097",
+    status: "T",
+    closeDate: null,
+    closePrice: null,
+    offMarketDate: comparableBounds(12).end,
+  };
+  storage.upsertMlsHistory([listing]);
+  const scope = { kind: "subdivision" as const, name: "Springbank Hill", filters: { sqftMin: 3000 } };
+  assert.equal(matchedHomes(scope, "detached").homes.find((h) => h.id === listing.id)?.status, "expired");
+  const strict = { ...scope, filters: { sqftMin: 4500 } };
+  assert.equal(matchedHomes(strict, "detached").homes.some((h) => h.id === listing.id), false);
+  const lookup = matchedHomes(strict, "detached", undefined, undefined, undefined, { mls: listing.id });
+  assert.deepEqual(lookup.homes.map((h) => [h.id, h.fits]), [[listing.id, false]]);
+  const added = { ...strict, filters: { ...strict.filters, includeIds: [listing.id] } };
+  assert.equal(matchedHomes(added, "detached").homes.find((h) => h.id === listing.id)?.included, true);
 });

@@ -134,8 +134,7 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
   });
 
   /**
-   * How many sales a scope and its filters cover over the last twelve
-   * complete months, before anything is rendered — so a report isn't built
+   * How many sales a scope and its filters cover over the rolling twelve-month window, before anything is rendered — so a report isn't built
    * on three sales, and a feature filter on a scope whose details never
    * synced says so.
    */
@@ -154,7 +153,11 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     const parsed = parseReportRequest(req.query as Record<string, unknown>);
     if ("error" in parsed) return res.status(400).json({ message: parsed.error });
     const close = req.query.close === "1" || req.query.close === "true";
-    res.json(matchedHomes(scopeFor(parsed), parsed.cls, undefined, undefined, undefined, { close }));
+    const mls = typeof req.query.mls === "string" ? req.query.mls.trim().toUpperCase() : undefined;
+    if (mls !== undefined && !/^[A-Z0-9]{3,24}$/.test(mls)) {
+      return res.status(400).json({ message: "Enter a valid MLS number." });
+    }
+    res.json(matchedHomes(scopeFor(parsed), parsed.cls, undefined, undefined, undefined, { close, mls }));
   });
 
   /**

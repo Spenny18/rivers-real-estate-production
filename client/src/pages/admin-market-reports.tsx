@@ -383,9 +383,9 @@ function MarketReportsPage({ mode }: { mode: "community" | "custom" }) {
   const requestFor = (json: string) =>
     `kind=${reqKind}&name=${encodeURIComponent(reqName)}${reqCity ? `&city=${encodeURIComponent(reqCity)}` : ""}&cls=${cls}&period=${period}${json ? `&filters=${encodeURIComponent(json)}` : ""}`;
   const query = scopeReady && period ? requestFor(filtersJson) : null;
-  // The list of homes ignores what was left out or added, so ticking doesn't
-  // reload it. It always brings the close matches; the list decides whether to show them.
-  const homesFilters = filters ? (({ excludeIds: _x, includeIds: _i, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
+  // The list keeps excluded rows visible and fetches manually added homes.
+  // It also fetches close matches so the table can reveal them on demand.
+  const homesFilters = filters ? (({ excludeIds: _x, ...rest }) => (Object.keys(rest).length ? JSON.stringify(rest) : ""))(filters) : "";
   const homesQuery = scopeReady && period ? `${requestFor(homesFilters).replace(/&period=[^&]*/, "")}&close=1` : null;
   // How many sales fit, before anything is rendered. Only worth asking once
   // filters narrow the scope.

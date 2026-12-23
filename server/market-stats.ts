@@ -155,6 +155,20 @@ export function currentPeriod(now = new Date()): string {
   return `${y}-${m}`;
 }
 
+/** Inclusive window using Calgary calendar dates. Explicit report months keep their month bounds. */
+export function comparableBounds(months: number, endPeriod?: string, now = new Date()) {
+  if (endPeriod) return {
+    start: periodBounds(shiftPeriod(endPeriod, -(months - 1))).start,
+    end: periodBounds(endPeriod).end,
+  };
+  const end = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Edmonton" }).format(now);
+  const priorMonth = shiftPeriod(end.slice(0, 7), -months);
+  const priorDay = Math.min(Number(end.slice(8)), Number(periodBounds(priorMonth).end.slice(8)));
+  const [year, month] = priorMonth.split("-").map(Number);
+  const start = new Date(Date.UTC(year, month - 1, priorDay + 1)).toISOString().slice(0, 10);
+  return { start, end };
+}
+
 // ---- How many sales a scope covers ---------------------------------------------
 
 export interface MatchSummary {
@@ -179,10 +193,9 @@ export interface MatchSummary {
   mapData: { checked: number; outside: number; total: number } | null;
 }
 
-/** The twelve months ending with the last complete one, before anything is rendered. */
-export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPeriod = shiftPeriod(currentPeriod(), -1)): MatchSummary {
-  const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;
-  const end = periodBounds(endPeriod).end;
+/** Coverage of the comparable window before the report is rendered. */
+export function matchSummary(scope: Scope, cls: ClassFilter, months = 12, endPeriod?: string): MatchSummary {
+  const { start, end } = comparableBounds(months, endPeriod);
   const where = `${scopeWhere(scope)} AND ${classWhere(cls)}`;
   const prices = (
     sqlite
@@ -320,9 +333,9 @@ export function matchedHomes(
   scope: Scope,
   cls: ClassFilter,
   months = 12,
-  endPeriod = shiftPeriod(currentPeriod(), -1),
+  endPeriod: string | undefined = undefined,
   limit = 500,
-  opts: { close?: boolean } = {},
+  opts: { close?: boolean; mls?: string } = {},
 ): {
   homes: MatchedHome[];
   criteria: Array<{ key: string; label: string }>;
@@ -341,19 +354,18 @@ export function matchedHomes(
   const gradeCols = criteria.map((c, i) => `, (${c.sql}) AS g${i}`).join("");
   const gradesExpr = criteria.length ? criteria.map((_, i) => `g${i}`).join(" || ") : "''";
   const points = pointsSql(criteria.map((_, i) => `g${i}`));
-  const show = opts.close && criteria.length ? `(fits OR included OR (${points}) >= ${(CLOSE_MATCH_MIN / 100) * criteria.length - 1e-9})` : "(fits OR included)";
-  const where = `${scopeWhere(pool)} AND ${classWhere(cls)}`;
-  const start = periodBounds(shiftPeriod(endPeriod, -(months - 1))).start;
-  const end = periodBounds(endPeriod).end;
+  const show = opts.mls ? "1 = 1" : opts.close && criteria.length ? `(fits OR included OR (${points}) >= ${(CLOSE_MATCH_MIN / 100) * criteria.length - 1e-9})` : "(fits OR included)";
+  const where = `${scopeWhere(pool)} AND ${classWhere(cls)}${opts.mls ? " AND home.id = @mls" : ""}`;
+  const { start, end } = comparableBounds(months, endPeriod);
   const run = (inner: string, order: string, extra: Record<string, unknown>) =>
     sqlite
       .prepare(
         `SELECT *, ${gradesExpr} AS grades FROM (
            SELECT * FROM (${inner}) WHERE ${show}
-         ) ORDER BY fits DESC, ${criteria.length ? `(${points}) DESC, ` : ""}${order}
+         ) ORDER BY included DESC, fits DESC, ${criteria.length ? `(${points}) DESC, ` : ""}${order}
          LIMIT ${limit + 1}`,
       )
-      .all({ ...params(pool, cls, extra), ...crit.params, ...incParams }) as any[];
+      .all({ ...params(pool, cls, extra), ...crit.params, ...incParams, ...(opts.mls ? { mls: opts.mls } : {}) }) as any[];
   const fitsCol = `${crit.sql ? `COALESCE((${crit.sql}), 0)` : "1"} AS fits, ${incSql} AS included${gradeCols}`;
   const sold = run(
     `SELECT ${HOME_COLS}, close_price AS soldPrice, close_date AS soldDate, NULL AS offMarketDate,
