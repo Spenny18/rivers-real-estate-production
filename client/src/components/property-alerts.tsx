@@ -318,7 +318,10 @@ export interface ContactAlert {
   unsubscribed?: boolean;
 }
 
+type SelectedHome = NonNullable<ReturnType<typeof previewDraft>>["activePreview"]["items"][number];
+
 interface AlertsResponse {
+  contactEmail: string | null;
   alerts: ContactAlert[];
   hasEmail: boolean;
   suggestion: { name: string; filters: AlertFilters; basedOn: number } | null;
@@ -364,6 +367,29 @@ export function ContactPropertyAlerts({
   const [previewing, setPreviewing] = useState(false);
   const [draft, setDraft] = useState<Draft>(blankDraft());
 
+  const [homes, setHomes] = useState<SelectedHome[]>([]);
+  const [review, setReview] = useState<{recipient: string; requestId: string} | null>(null);
+  const recipient = draft.emailRecipient.trim() || data?.contactEmail || "";
+  const sendOnce = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!review || !homes.length) throw Error("Review the selection first.");
+      await apiRequest("POST", `/api/admin/crm/contacts/${encodeURIComponent(fubId)}/selected-homes`, {
+        ...review, override: !!draft.emailRecipient.trim(),
+        homes: homes.map(({id, listPrice, fullAddress, mlsNumber}) => ({id, listPrice, fullAddress, mlsNumber})),
+      });
+    },
+    onSuccess: () => {
+      toast({title: "Selection sent", description: `One email to ${review?.recipient}. No alert was created or changed.`});
+      setOpen(false);
+      setHomes([]);
+      setReview(null);
+    },
+  });
+  function toggleHome(home: SelectedHome) {
+    setHomes(list => list.some(h => h.id === home.id) ? list.filter(h => h.id !== home.id) : [...list, home]);
+  }
+
   const refresh = () => {
     qc.invalidateQueries({ queryKey: key });
     qc.invalidateQueries({ queryKey: ["/api/saved-searches"] });
@@ -375,6 +401,7 @@ export function ContactPropertyAlerts({
     setEditing(null);
     setFromSuggestion(!!s);
     setDraft(s ? { ...blankDraft(), name: s.name, filters: { ...EMPTY_ALERT_FILTERS, ...s.filters } } : blankDraft());
+    setHomes([]); setReview(null); sendOnce.reset();
     setPreviewing(false);
     setOpen(true);
   }
@@ -388,6 +415,7 @@ export function ContactPropertyAlerts({
       emailRecipient: a.emailRecipient ?? "",
       filters: { ...EMPTY_ALERT_FILTERS, ...a.filters },
     });
+    setHomes([]); setReview(null); sendOnce.reset();
     setPreviewing(false);
     setOpen(true);
   }
@@ -582,14 +610,25 @@ export function ContactPropertyAlerts({
         </div>
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={v => { if (!sendOnce.isPending) setOpen(v); }}>
         <DialogContent className="max-w-lg flex flex-col max-h-[92dvh]">
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl" style={{ letterSpacing: "-0.01em" }}>
-              {previewing ? "Preview results" : editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
+              {review ? "Review one-time email" : previewing ? "Preview results" : editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
             </DialogTitle>
           </DialogHeader>
-          {previewing && <DraftResults draft={draft} />}
+          {previewing && <div hidden={!!review} className="min-h-0 overflow-y-auto">
+            <DraftResults draft={draft} homes={homes} toggle={toggleHome} />
+          </div>}
+          {review && <div className="space-y-3 overflow-y-auto text-sm">
+            <p className="break-all">To <strong>{review.recipient}</strong>{draft.emailRecipient.trim() && " (alternate address)"}</p>
+            <p>One email with {homes.length === 1 ? "only this property" : "only these " + homes.length + " properties"}. No alert will be created or changed.</p>
+            {homes.map(h => <div key={h.id} className="border-t pt-2">
+              <strong>{h.fullAddress}</strong> · {h.city}
+              <p>{formatPrice(h.listPrice)} · MLS {h.mlsNumber}</p>
+            </div>)}
+            {sendOnce.error && <p role="alert" className="text-destructive">{apiErrorMessage(sendOnce.error)}</p>}
+          </div>}
           <div hidden={previewing} className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
             {fromSuggestion && data?.suggestion && (
               <div className="text-[12px] rounded-sm bg-secondary/60 px-3 py-2 flex items-start gap-2" data-testid="alert-suggestion-note">
@@ -683,7 +722,24 @@ export function ContactPropertyAlerts({
             <div className="pt-2 border-t border-border font-display text-[10px] tracking-[0.18em] text-muted-foreground">WHAT TO SEARCH FOR</div>
             <AlertFilterFields value={draft.filters} onChange={(filters) => setDraft({ ...draft, filters })} />
           </div>
-          <DialogFooter className="gap-y-2">
+          {review ? <DialogFooter className="gap-y-2">
+            <Button type="button" variant="outline" disabled={sendOnce.isPending} onClick={()=>{setReview(null);sendOnce.reset()}}>Back to selection</Button>
+            <Button type="button" disabled={sendOnce.isPending} onClick={()=>sendOnce.mutate()} data-testid="send-selected-once">
+              {sendOnce.isPending ? "Sending…" : "Send once"}
+            </Button>
+          </DialogFooter> : previewing && homes.length > 0 ? <div className="space-y-2 border-t pt-3">
+            <p className="text-sm" aria-live="polite">{homes.length} selected · One-time email</p>
+            {!data?.contactEmail && <label className="block text-sm">Send to
+              <Input type="email" placeholder="name@example.com" value={draft.emailRecipient}
+                onChange={e => setDraft({...draft,emailRecipient:e.target.value})} />
+            </label>}
+            {!data?.sendingConfigured && <p className="text-sm">Email sending is unavailable.</p>}
+            <DialogFooter className="gap-y-2">
+              <Button type="button" variant="outline" onClick={()=>setHomes([])}>Clear selection</Button>
+              <Button type="button" disabled={!recipient || !data?.sendingConfigured}
+                onClick={()=>setReview({recipient,requestId:crypto.randomUUID()})}>Review email</Button>
+            </DialogFooter>
+          </div> : <DialogFooter className="gap-y-2">
             <Button type="button" variant="outline" disabled={save.isPending} data-testid="alert-draft-preview" onClick={() => setPreviewing(!previewing)}>
               {!previewing && <Eye className="h-4 w-4 mr-1" />}
               {previewing ? "Back to filters" : "Preview results"}
@@ -700,7 +756,7 @@ export function ContactPropertyAlerts({
               {save.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
               {editing ? "SAVE CHANGES" : "SET UP ALERT"}
             </Button>
-          </DialogFooter>
+          </DialogFooter>}
         </DialogContent>
       </Dialog>
     </div>
@@ -742,7 +798,7 @@ function IconButton({
   );
 }
 
-function DraftResults({ draft }: { draft: Draft }) {
+function DraftResults({ draft, homes, toggle }: { draft: Draft; homes: SelectedHome[]; toggle: (home: SelectedHome) => void }) {
   const [page, setPage] = useState(0);
   const { filters, frequency, alertType } = draft;
   const input = { filters, frequency, alertType, page };
@@ -775,10 +831,16 @@ function DraftResults({ draft }: { draft: Draft }) {
       </div>
       <div>
         <h3 className="font-semibold">{total.toLocaleString("en-CA")} active {total === 1 ? "match" : "matches"}</h3>
-        <p className="text-xs text-muted-foreground">{total ? "All matching homes, newest first. Emails cover recent activity only." : "No active listings match. Try widening your filters."}</p>
+        <p className="text-xs text-muted-foreground">{total ? "Select up to 50 homes across pages to send a one-time email." : "No active listings match. Try widening your filters."}</p>
       </div>
       {items.map(l => (
-        <a key={l.id} href={`/mls/${encodeURIComponent(l.id)}`} target="_blank" rel="noopener noreferrer" className="flex gap-3 border-t pt-3 hover:underline">
+        <div key={l.id} className="flex items-start gap-3 border-t pt-3">
+          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0 cursor-pointer"
+            aria-label={`Select ${l.fullAddress}, MLS ${l.mlsNumber}`}
+            checked={homes.some(h => h.id === l.id)}
+            disabled={homes.length >= 50 && !homes.some(h => h.id === l.id)}
+            onChange={() => toggle(l)} />
+        <a href={`/mls/${encodeURIComponent(l.id)}`} target="_blank" rel="noopener noreferrer" className="flex gap-3 hover:underline">
           {l.heroImage && <img alt="" loading="lazy" src={l.heroImage} className="h-20 w-24 rounded object-cover" />}
           <div>
             <strong>{formatPrice(l.listPrice)}</strong>
@@ -786,7 +848,7 @@ function DraftResults({ draft }: { draft: Draft }) {
             <p className="text-xs">{[l.subdivision, l.city, l.propertySubType].filter(Boolean).join(" · ")}</p>
             <p className="text-xs text-muted-foreground">{[l.beds != null && l.beds + " beds", l.baths != null && l.baths + " baths", "MLS " + l.mlsNumber].filter(Boolean).join(" · ")}</p>
           </div>
-        </a>
+        </a></div>
       ))}
       {(page > 0 || total > items.length) && <div className="flex justify-between items-center">
         <Button type="button" variant="outline" disabled={!page} onClick={() => setPage(page - 1)}>Previous</Button>

@@ -196,3 +196,39 @@ test("draft preview pages active matches, shows the manual email window and neve
   assert.deepEqual(changes(),before);
   assert.equal(emails.length,0);
 });
+
+test("one-time email contains only reviewed active properties and never changes saved searches", async () => {
+  const { createNativeContact } = await import("../server/contacts");
+  const { sendSelectedHomes } = await import("../server/selected-homes");
+  const { setSubscribed } = await import("../server/email-prefs");
+  const recipient = "selected@example.test";
+  const contact = createNativeContact({name:"Test Client", email:recipient, stage:"Lead"}).fubId;
+  const homes = ["PICK1","PICK2"].map(id => {
+    const {listPrice, fullAddress, mlsNumber} = listing(id);
+    return {id,listPrice,fullAddress,mlsNumber};
+  });
+  listing("NOTCHOSEN");
+  const input = {recipient, override:false, homes, requestId:crypto.randomUUID()};
+  const saved = () => sqlite.prepare("select * from saved_searches").all();
+  const before = saved();
+  assert.equal((await sendSelectedHomes(contact, {...input,homes:[]})).status,400);
+  assert.equal((await sendSelectedHomes(contact, {...input,homes:[homes[0],homes[0]]})).status,400);
+  assert.equal((await sendSelectedHomes(contact, {...input,recipient:"changed@example.test"})).status,409);
+  assert.equal((await sendSelectedHomes(contact, {...input,homes:[homes[0],{...homes[1],listPrice:100}]})).status,409);
+  assert.equal(emails.length,0);
+  assert.equal((await sendSelectedHomes(contact,input)).status,200);
+  assert.equal(emails.length,1);
+  assert.equal(emails[0].to,recipient);
+  assert.match(emails[0].html,/PICK1 Test Street/);
+  assert.match(emails[0].html,/PICK2 Test Street/);
+  assert.doesNotMatch(emails[0].html,/NOTCHOSEN|saved search/);
+  setSubscribed(recipient,"property_alerts",false,"test");
+  assert.equal((await sendSelectedHomes(contact,input)).status,409);
+  const alternate = {...input,override:true,recipient:"alternate@example.test",requestId:crypto.randomUUID()};
+  assert.equal((await sendSelectedHomes(contact,alternate)).status,200);
+  assert.equal(emails[1].to,alternate.recipient);
+  sqlite.exec("UPDATE mls_listings SET status='Removed' WHERE id='PICK2'");
+  assert.equal((await sendSelectedHomes(contact,alternate)).status,409);
+  assert.equal(emails.length,2);
+  assert.deepEqual(saved(),before);
+});
