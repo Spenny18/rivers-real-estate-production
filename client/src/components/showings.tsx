@@ -151,6 +151,7 @@ const DURATIONS = [30, 45, 60, 90];
 function invalidateShowings(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["/api/admin/showings"] });
   qc.invalidateQueries({ queryKey: ["/api/tours"] });
+  qc.invalidateQueries({predicate:q=>/^\/api\/admin\/(inbox\/(contact\/|conversations)|showings\?contact=)/.test(String(q.queryKey[0]))});
 }
 
 // ---- New showing ---------------------------------------------------------------

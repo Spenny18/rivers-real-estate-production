@@ -21,6 +21,7 @@ import { isUnsubscribed } from "./email-prefs";
 import { isValidTimeZone, locationLabel, zonedParts, zonedTimeToUtc } from "./booking";
 import { publicOrigin } from "./origin";
 import { AGENT } from "./brand";
+import { recordVisitNotice } from "./inbox-visits";
 import { SHOWING_TIME_ZONE, tourProperty, showingClient } from "./showings";
 import { showingStreetLine } from "@shared/showing-address";
 import type { Booking, BookingEventType, Tour } from "@shared/schema";
@@ -97,6 +98,7 @@ export async function sendShowingReminder(tour: Tour, now = new Date()): Promise
     contactFubId: tour.contactFubId,
     tourId: tour.id,
   });
+  if (!r.ok && !r.logged) recordVisitNotice(tour.id, "Text reminder not sent", false, "text");
   storage.updateTour(tour.id, r.ok ? { reminderSentAt: new Date().toISOString(), reminderError: null } : { reminderError: (r.error ?? "send failed").slice(0, 300) });
   return r;
 }

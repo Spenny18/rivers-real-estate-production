@@ -514,6 +514,21 @@ function PropertyHistory({ item }: { item: ThreadItem }) {
 }
 
 function Message({ item }: { item: ThreadItem }) {
+  if (item.meta.visit) {
+    const m = item.meta;
+    const when = (date:string, mins:number) => new Date(date).toLocaleString("en-CA",{
+      timeZone:"America/Edmonton",year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"
+    }) + " · " + mins + " min";
+    return <div className="mx-auto max-w-xl rounded-lg border bg-background p-3 text-sm space-y-1">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Calendar className="size-4 shrink-0" /> {stamp(item.at)}
+      </div>
+      <strong className="block">{item.subject}</strong>
+      {item.body && <p className="break-words whitespace-pre-wrap">{item.body}</p>}
+      {m.previous && <p className="text-xs text-muted-foreground">Previously {when(m.previous,m.oldMinutes)}</p>}
+      {m.starts && <p className="text-xs">{when(m.starts,m.minutes)}</p>}
+    </div>;
+  }
   if (item.kind === "alert" || item.meta.logId) return <PropertyHistory item={item} />;
   const out = item.direction === "outbound";
   if (item.kind === "call" || item.kind === "appointment") {
