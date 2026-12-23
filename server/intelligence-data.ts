@@ -1,3 +1,4 @@
+import type { PriceRange } from "../shared/market-price";
 import { CLASS_SQL } from "./property-class-sql";
 import type Database from "better-sqlite3";
 type Listing = {
@@ -46,6 +47,7 @@ export function market(
   db: Database.Database,
   district = "",
   community = "",
+  price: PriceRange = {},
   now = new Date(),
 ) {
   const { all, one } = reader(db);
@@ -54,7 +56,7 @@ export function market(
   });
   const ago = (n: number) =>
     new Date(Date.parse(today) - 86400000 * n).toISOString().slice(0, 10);
-  const args: string[] = [];
+  const args: (string | number)[] = [];
   let scope = "";
   if (district) {
     scope += " AND trim(district) = ? COLLATE NOCASE";
@@ -64,8 +66,21 @@ export function market(
     scope += " AND trim(subdivision) = ? COLLATE NOCASE";
     args.push(community);
   }
+  // Bind the same inclusive bounds in the same order for both datasets.
+  const priceClause = (column: "list_price" | "close_price") => {
+    if (price.min === undefined && price.max === undefined) return "";
+    return (
+      ` AND ${column} > 0` +
+      (price.min !== undefined ? ` AND ${column} >= ?` : "") +
+      (price.max !== undefined ? ` AND ${column} <= ?` : "")
+    );
+  };
+  if (price.min !== undefined) args.push(price.min);
+  if (price.max !== undefined) args.push(price.max);
+  const activeScope = scope + priceClause("list_price");
+  scope += priceClause("close_price");
   const base =
-    "from mls_listings where status='Active' and city='Calgary'" + scope;
+    "from mls_listings where status='Active' and city='Calgary'" + activeScope;
   // Include communities with recent sales even when no active listings remain.
   const areas = all<{ district: string; community: string }>(
     `
@@ -281,7 +296,7 @@ select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.ki
   );
   return {
     now: now.toISOString(),
-    ...market(db, "", "", now),
+    ...market(db, "", "", {}, now),
     searches,
     deals,
     tasks,

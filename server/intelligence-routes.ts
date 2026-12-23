@@ -1,3 +1,4 @@
+import { parsePriceRange } from "../shared/market-price";
 import type { Express, RequestHandler } from "express";
 import type Database from "better-sqlite3";
 import { intelligence, market } from "./intelligence-data";
@@ -47,8 +48,13 @@ export function registerIntelligence(
         res.status(400).json({ message: "Invalid market area." });
         return;
       }
+      const price = parsePriceRange(req.query.minPrice, req.query.maxPrice);
+      if (!price) {
+        res.status(400).json({ message: "Invalid price range." });
+        return;
+      }
       try {
-        res.json(market(db, district.trim(), community.trim()));
+        res.json(market(db, district.trim(), community.trim(), price));
       } catch {
         res.status(503).json({ message: "Unable to read market data." });
       }

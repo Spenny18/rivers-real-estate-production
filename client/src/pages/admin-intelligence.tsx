@@ -1,3 +1,4 @@
+import { parsePriceRange } from "@shared/market-price";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
@@ -200,10 +201,26 @@ export default function Intelligence() {
   });
   const [district, setDistrict] = useState("");
   const [community, setCommunity] = useState("");
-  const filtered = tab === 3 && Boolean(district || community);
+  const [low, setLow] = useState("");
+  const [high, setHigh] = useState("");
+  const [prices, setPrices] = useState({ minPrice: "", maxPrice: "" });
+  const range = parsePriceRange(low.trim(), high.trim());
+  const priced = Boolean(prices.minPrice || prices.maxPrice);
+  const filtered = tab === 3 && Boolean(district || community || priced);
+  const priceLabel = [
+    prices.minPrice && "from " + money(Number(prices.minPrice)),
+    prices.maxPrice && "up to " + money(Number(prices.maxPrice)),
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   const area = filtered ? community || districtName(district) : "Calgary";
   const local = useQuery<ReturnType<typeof market>>({
-    queryKey: [url + "/market?" + new URLSearchParams({ district, community })],
+    queryKey: [
+      url +
+        "/market?" +
+        new URLSearchParams({ district, community, ...prices }),
+    ],
     enabled: filtered,
     staleTime: 60000,
     retry: false,
@@ -898,16 +915,68 @@ export default function Intelligence() {
                     ))}
                   </select>
                 </label>
-                <Button
-                  variant="outline"
-                  disabled={!filtered}
-                  onClick={() => {
-                    setDistrict("");
-                    setCommunity("");
+                <form
+                  className="flex flex-wrap items-end gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (range)
+                      setPrices({
+                        minPrice: range.min?.toString() ?? "",
+                        maxPrice: range.max?.toString() ?? "",
+                      });
                   }}
                 >
-                  Reset area
-                </Button>
+                  <label className="grid gap-1 text-sm font-medium w-32">
+                    Min price ($)
+                    <Input
+                      inputMode="numeric"
+                      placeholder="No minimum"
+                      value={low}
+                      onChange={(e) => setLow(e.target.value)}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-sm font-medium w-32">
+                    Max price ($)
+                    <Input
+                      inputMode="numeric"
+                      placeholder="No maximum"
+                      value={high}
+                      onChange={(e) => setHigh(e.target.value)}
+                    />
+                  </label>
+                  <Button type="submit" disabled={!range}>
+                    Apply price
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!filtered && !low && !high}
+                    onClick={() => {
+                      setDistrict("");
+                      setCommunity("");
+                      setLow("");
+                      setHigh("");
+                      setPrices({ minPrice: "", maxPrice: "" });
+                    }}
+                  >
+                    Reset filters
+                  </Button>
+                </form>
+                <div className="w-full text-xs text-muted-foreground">
+                  {!range && (
+                    <p role="alert" className="text-destructive mb-1">
+                      Enter whole dollars with the minimum at or below the
+                      maximum.
+                    </p>
+                  )}
+                  <strong aria-live="polite">
+                    {priced
+                      ? "Applied price range · " + priceLabel
+                      : "All prices"}
+                  </strong>{" "}
+                  · Asking price for active listings and final sale price for
+                  closed sales. Both limits included.
+                </div>
               </div>
             )}
             {!filtered ? (
