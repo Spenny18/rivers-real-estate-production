@@ -20,6 +20,7 @@
 //   Whichever channel invited the client is recorded and stays put, so a
 //   reschedule or cancellation reaches them the same way the invite did.
 
+import { recordVisitNotice } from "./inbox-visits";
 import { storage, sqlite } from "./storage";
 import { calendarRequest, googleCalendarReady } from "./google-calendar";
 import { sendEmail, buildShowingEmailHtml } from "./email";
@@ -429,12 +430,14 @@ export async function syncShowing(userId: number, tourId: number, opts: { change
 
   const result: DeliveryResult = { calendar: google ? "synced" : "not-connected", client: "not-sent", channel };
 
+  let googleNotified = false;
   // 1. Spencer's calendar — and on the google channel, the client's invite too.
   if (google) {
     const sendUpdates = channel === "google" && clientMustHear ? "all" : "none";
     if (cancelled) {
       if (tour.googleEventId) {
         const r = await calendarRequest(userId, "DELETE", `/events/${encodeURIComponent(tour.googleEventId)}?sendUpdates=${sendUpdates}`);
+        googleNotified = r.ok && sendUpdates === "all";
         if (r.ok || r.status === 404 || r.status === 410) save({ googleEventId: null });
         else {
           result.calendar = "failed";
@@ -452,6 +455,7 @@ export async function syncShowing(userId: number, tourId: number, opts: { change
       if (!r || r.status === 404 || r.status === 410) {
         r = await calendarRequest(userId, "POST", `/events?sendUpdates=${sendUpdates}`, event);
       }
+      googleNotified = !!(r.ok && r.data?.id && sendUpdates === "all");
       if (r.ok && r.data?.id) save({ googleEventId: r.data.id });
       else {
         result.calendar = "failed";
@@ -462,6 +466,16 @@ export async function syncShowing(userId: number, tourId: number, opts: { change
 
   // 2. The client.
   if (channel === "google") {
+    if (clientMustHear) {
+      const action = cancelled ? "cancellation" : newInvite ? "invitation" : "time update";
+      recordVisitNotice(tourId, `Google Calendar ${action} ${googleNotified ? "sent" : "not sent"}`, googleNotified);
+      if (!googleNotified && result.calendar !== "failed") {
+        result.client = "failed";
+        result.error = "Calendar notification could not be confirmed.";
+        save({ inviteError: result.error });
+        return result;
+      }
+    }
     if (result.calendar === "failed") {
       // A first invite Google wouldn't take goes by email instead, so the
       // client isn't left without one. An existing Google invite can't be
@@ -533,6 +547,7 @@ export async function resendInvite(userId: number, tourId: number): Promise<Deli
     const client = showingClient(tour);
     const path = `/events/${encodeURIComponent(tour.googleEventId)}?sendUpdates=all`;
     const r = await calendarRequest(userId, "PATCH", path, googleEvent(tour, listing, client, true));
+    recordVisitNotice(tourId, r.ok ? "Google Calendar invitation resent" : "Google Calendar resend failed", r.ok);
     if (!r.ok) {
       storage.updateTour(tourId, { inviteError: (r.error ?? "Google refused").slice(0, 300) });
       return { calendar: "failed", client: "failed", channel: "google", error: r.error };

@@ -215,7 +215,7 @@ export async function sendSms(
   to: string,
   body: string,
   log: SmsLogFields,
-): Promise<{ ok: boolean; sid?: string; error?: string }> {
+): Promise<{ ok: boolean; sid?: string; error?: string; logged?: boolean }> {
   const cfg = smsConfig();
   const dest = toE164(to);
   const conf = smsConfigured();
@@ -266,7 +266,7 @@ export async function sendSms(
   if (sid && (log.kind === "client" || log.kind === "relay" || log.kind === "reminder")) {
     logOnContact(log.contactFubId, "outbound", body, sid);
   }
-  return sid ? { ok: true, sid } : { ok: false, error };
+  return sid ? { ok: true, sid } : { ok: false, error, logged:true };
 }
 
 export function recordDeliveryStatus(sid: string, status: string, errorCode?: string | null) {

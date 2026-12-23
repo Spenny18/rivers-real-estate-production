@@ -15,6 +15,8 @@
 //   transactions crm_deals (FUB) and deals (the app's own)
 // Alert history retains settings changes and references to the Email Log.
 
+import "./sms";
+import { installVisitHistory, visitMessages, visitThread, excludeVisitMirror } from "./inbox-visits";
 import { alertThread, installAlertHistory } from "./inbox-alerts";
 import { sqlite, storage } from "./storage";
 import { listActivityForEmail, listTrackedEmailsFor, summarizeActivity } from "./tracking";
@@ -33,6 +35,7 @@ sqlite.exec(`
 `);
 
 installAlertHistory();
+installVisitHistory();
 
 // ---- The conversation list ------------------------------------------------------------
 
@@ -59,6 +62,8 @@ const MESSAGES_SQL = `
          subject || ' — ' || substr(coalesce(body_text, ''), 1, 140) AS preview
   FROM inbox_emails
   UNION ALL
+  ${visitMessages}
+  UNION ALL
   SELECT a.contact, a.at, CASE WHEN a.log_id IS NULL THEN 'alert' ELSE 'email' END,
     CASE WHEN e.status='sent' THEN 'outbound' END,
     CASE WHEN a.log_id IS NULL THEN 'Property alert ' || CASE WHEN a.action='imported' THEN 'created' ELSE a.action END
@@ -74,6 +79,7 @@ const MESSAGES_SQL = `
               ELSE substr(coalesce(a.body, a.title, ''), 1, 160) END
   FROM crm_activities a
   WHERE a.kind IN ('text', 'email', 'call') AND a.contact_fub_id IS NOT NULL AND a.occurred_at IS NOT NULL
+    AND ${excludeVisitMirror}
     AND NOT (a.kind = 'email' AND a.uid LIKE 'email:gmail:%'
              AND EXISTS (SELECT 1 FROM inbox_emails e WHERE e.gmail_id = substr(a.uid, 13)))
 `;
@@ -160,14 +166,15 @@ export function threadFor(contactFubId: string, limit = 400): ThreadItem[] {
   const acts = sqlite
     .prepare(
       `SELECT uid, kind, title, body, direction, outcome, duration_seconds, occurred_at, raw
-       FROM crm_activities
-       WHERE contact_fub_id = ? AND kind IN ('text', 'email', 'call', 'note', 'appointment') AND occurred_at IS NOT NULL
+       FROM crm_activities a
+       WHERE ${excludeVisitMirror} AND contact_fub_id = ? AND kind IN ('text', 'email', 'call', 'note', 'appointment') AND occurred_at IS NOT NULL
        ORDER BY occurred_at DESC LIMIT ?`,
     )
     .all(contactFubId, limit) as any[];
 
   const items: ThreadItem[] = [
     ...alertThread(contactFubId, limit),
+    ...visitThread(contactFubId, limit),
     ...inquiries.map((l) => ({
       id: `lead:${l.id}`,
       kind: "inquiry" as const,

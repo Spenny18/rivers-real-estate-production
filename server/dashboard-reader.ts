@@ -262,7 +262,26 @@ async function run() {
           )
           .get()
       : null;
-    return { ...intelligence(db), inboxAlertCounts };
+    const inboxVisitCounts = db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_visits'",
+      )
+      .get()
+      ? db
+          .prepare(
+            `
+        SELECT count(DISTINCT tour_id) AS appointments,
+          count(DISTINCT tour_id) FILTER (WHERE title LIKE 'Listing appointment%') AS listingAppointments,
+          count(*) FILTER (WHERE kind='email' AND outgoing=1) AS notices,
+          count(*) FILTER (WHERE kind='text') AS reminders,
+          (SELECT count(*) FROM tours t WHERE t.contact_fub_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM inbox_visits v WHERE v.tour_id=t.id AND v.contact=t.contact_fub_id AND v.kind='appointment')) AS missingLinked
+        FROM inbox_visits
+      `,
+          )
+          .get()
+      : null;
+    return { ...intelligence(db), inboxAlertCounts, inboxVisitCounts };
   } finally {
     db.close();
   }
