@@ -15,7 +15,7 @@
 
 import { storage } from "./storage";
 import { sendEmail, buildLeadAlertHtml, buildMarketSnapshotHtml } from "./email";
-import { alertRecipient } from "./contact-alerts";
+import { alertRecipient, cleanFilters, contactAlertSchema } from "./contact-alerts";
 import { footerLinks, isUnsubscribed, listUnsubscribeHeaders } from "./email-prefs";
 
 import { publicOrigin } from "./origin";
@@ -25,6 +25,19 @@ const FREQ_DAYS: Record<string, number> = {
   weekly: 7,
   monthly: 30,
 };
+
+// Deliberately accepts no contact, recipient or saved-search ID.
+export function previewDraft(input: unknown) {
+  const { filters, frequency, alertType, page = 0 } = (input ?? {}) as Record<string, unknown>;
+  if (!Number.isSafeInteger(page) || Number(page) < 0 || Number(page) > 100000) return null;
+  const parsed = contactAlertSchema.safeParse({ name: "Preview", filters, frequency, alertType });
+  if (!parsed.success || !filters) return null;
+  const daysBack = FREQ_DAYS[parsed.data.frequency];
+  const snapshot = storage.marketSnapshot({
+    filters: cleanFilters(parsed.data.filters), daysBack, previewPage: Number(page),
+  });
+  return { ...snapshot, activePreview: snapshot.activePreview!, daysBack };
+}
 
 let timer: NodeJS.Timeout | null = null;
 

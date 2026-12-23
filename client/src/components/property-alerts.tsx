@@ -1,3 +1,4 @@
+import type { previewDraft } from "../../../server/lead-alert-cron";
 // Property alerts: MLS searches a contact is emailed about (new listings and
 // price reductions, or a market snapshot) daily, weekly or monthly.
 //
@@ -17,7 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { apiErrorMessage, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { formatPriceCompact, timeAgoShort } from "@/lib/format";
+import { formatPrice, formatPriceCompact, timeAgoShort } from "@/lib/format";
 
 // ---- Filters ---------------------------------------------------------------------------
 
@@ -360,6 +361,7 @@ export function ContactPropertyAlerts({
   const [editing, setEditing] = useState<ContactAlert | null>(null);
   const [open, setOpen] = useState(false);
   const [fromSuggestion, setFromSuggestion] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const [draft, setDraft] = useState<Draft>(blankDraft());
 
   const refresh = () => {
@@ -373,6 +375,7 @@ export function ContactPropertyAlerts({
     setEditing(null);
     setFromSuggestion(!!s);
     setDraft(s ? { ...blankDraft(), name: s.name, filters: { ...EMPTY_ALERT_FILTERS, ...s.filters } } : blankDraft());
+    setPreviewing(false);
     setOpen(true);
   }
   function openEdit(a: ContactAlert) {
@@ -385,6 +388,7 @@ export function ContactPropertyAlerts({
       emailRecipient: a.emailRecipient ?? "",
       filters: { ...EMPTY_ALERT_FILTERS, ...a.filters },
     });
+    setPreviewing(false);
     setOpen(true);
   }
 
@@ -579,13 +583,14 @@ export function ContactPropertyAlerts({
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg flex flex-col max-h-[92dvh]">
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl" style={{ letterSpacing: "-0.01em" }}>
-              {editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
+              {previewing ? "Preview results" : editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
             </DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
+          {previewing && <DraftResults draft={draft} />}
+          <div hidden={previewing} className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
             {fromSuggestion && data?.suggestion && (
               <div className="text-[12px] rounded-sm bg-secondary/60 px-3 py-2 flex items-start gap-2" data-testid="alert-suggestion-note">
                 <Sparkles className="h-3.5 w-3.5 mt-0.5 shrink-0" strokeWidth={1.6} />
@@ -678,12 +683,16 @@ export function ContactPropertyAlerts({
             <div className="pt-2 border-t border-border font-display text-[10px] tracking-[0.18em] text-muted-foreground">WHAT TO SEARCH FOR</div>
             <AlertFilterFields value={draft.filters} onChange={(filters) => setDraft({ ...draft, filters })} />
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)} className="rounded-sm">
+          <DialogFooter className="gap-y-2">
+            <Button type="button" variant="outline" disabled={save.isPending} data-testid="alert-draft-preview" onClick={() => setPreviewing(!previewing)}>
+              {!previewing && <Eye className="h-4 w-4 mr-1" />}
+              {previewing ? "Back to filters" : "Preview results"}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} className="rounded-sm">
               Cancel
             </Button>
             <Button
-              onClick={() => save.mutate()}
+              type="button" onClick={() => save.mutate()}
               disabled={!canSave}
               className="rounded-sm font-display tracking-[0.14em] text-[11px]"
               data-testid="alert-save"
@@ -730,5 +739,60 @@ function IconButton({
     >
       {children}
     </Button>
+  );
+}
+
+function DraftResults({ draft }: { draft: Draft }) {
+  const [page, setPage] = useState(0);
+  const { filters, frequency, alertType } = draft;
+  const input = { filters, frequency, alertType, page };
+  const endpoint = "/api/admin/property-alerts/preview";
+  const { data, error, refetch } = useQuery<NonNullable<ReturnType<typeof previewDraft>>>({
+    queryKey: [endpoint, input],
+    queryFn: async () => (await apiRequest("POST", endpoint, input)).json(),
+    retry: false, gcTime: 0,
+  });
+  if (error) return <p role="alert">Unable to load matches. <Button type="button" variant="outline" onClick={() => refetch()}>Try again</Button></p>;
+  if (!data) return <p role="status">Checking MLS matches…</p>;
+  const { activePreview: { total, items }, daysBack, samples } = data;
+  return (
+    <div key={page} className="space-y-4 overflow-y-auto pr-1 text-sm" data-testid="alert-draft-results">
+      <p className="text-muted-foreground">Preview only · Nothing saved or sent.</p>
+      <div className="rounded-md bg-muted p-3 space-y-1">
+        <strong>{alertType === "snapshot" ? "Market snapshot" : "Email activity"} · Last {daysBack === 1 ? "24 hours" : daysBack + " days"}</strong>
+        <p>{data.newListings} new listings · {data.priceReductions} price reductions</p>
+        {alertType === "snapshot" ? <>
+          <p>{data.sold} sold · {data.terminated} terminated</p>
+          <p>Average asking {data.averageListPrice ? formatPrice(data.averageListPrice) : "—"} · Average sold {data.averageSoldPrice ? formatPrice(data.averageSoldPrice) : "—"}</p>
+        </> : <>
+          {frequency === "instant" && <p className="text-xs">Instant alerts track changes after setup. The last 24 hours illustrate a manual send.</p>}
+          {(data.newListings + data.priceReductions > 0) && <details>
+            <summary className="cursor-pointer py-1">View email highlights</summary>
+            {samples.newListings.map(l => <p key={l.id}>New · {l.fullAddress} · {formatPrice(l.listPrice)}</p>)}
+            {samples.priceReductions.map(l => <p key={l.id}>Reduced · {l.fullAddress} · {formatPrice(l.oldPrice)} → {formatPrice(l.newPrice)}</p>)}
+          </details>}
+        </>}
+      </div>
+      <div>
+        <h3 className="font-semibold">{total.toLocaleString("en-CA")} active {total === 1 ? "match" : "matches"}</h3>
+        <p className="text-xs text-muted-foreground">{total ? "All matching homes, newest first. Emails cover recent activity only." : "No active listings match. Try widening your filters."}</p>
+      </div>
+      {items.map(l => (
+        <a key={l.id} href={`/mls/${encodeURIComponent(l.id)}`} target="_blank" rel="noopener noreferrer" className="flex gap-3 border-t pt-3 hover:underline">
+          {l.heroImage && <img alt="" loading="lazy" src={l.heroImage} className="h-20 w-24 rounded object-cover" />}
+          <div>
+            <strong>{formatPrice(l.listPrice)}</strong>
+            <p>{l.fullAddress}</p>
+            <p className="text-xs">{[l.subdivision, l.city, l.propertySubType].filter(Boolean).join(" · ")}</p>
+            <p className="text-xs text-muted-foreground">{[l.beds != null && l.beds + " beds", l.baths != null && l.baths + " baths", "MLS " + l.mlsNumber].filter(Boolean).join(" · ")}</p>
+          </div>
+        </a>
+      ))}
+      {(page > 0 || total > items.length) && <div className="flex justify-between items-center">
+        <Button type="button" variant="outline" disabled={!page} onClick={() => setPage(page - 1)}>Previous</Button>
+        Page {page + 1}
+        <Button type="button" variant="outline" disabled={(page + 1) * 12 >= total} onClick={() => setPage(page + 1)}>Next</Button>
+      </div>}
+    </div>
   );
 }
