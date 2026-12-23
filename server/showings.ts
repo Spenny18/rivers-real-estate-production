@@ -36,7 +36,7 @@ export const SHOWING_TIME_ZONE = "America/Edmonton";
 // ---- What's being shown -------------------------------------------------------
 
 export interface ShowingListing {
-  source: "mls" | "managed" | "unknown";
+  source: "mls" | "managed" | "unknown" | "google";
   mlsNumber: string | null;
   address: string;
   /** "$1.85M · 4 bd · 3.5 ba" */
@@ -207,8 +207,17 @@ export function findListingByAddress(text: string | null | undefined): ListingMa
   return null;
 }
 
-export function mapUrl(address: string): string {
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+export function tourProperty(tour: Tour): ShowingListing {
+  if (!tour.appointmentAddress) return resolveShowingListing(tour.listingId);
+  return {source:"google", address:tour.appointmentAddress, mlsNumber:null, summary:null, price:null, url:null, photoUrl:null};
+}
+
+function visitName(tour: Tour) {
+  return tour.appointmentAddress ? "Listing appointment" : "Showing";
+}
+
+export function mapUrl(address: string, placeId?: string): string {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` + (placeId ? "&query_place_id=" + encodeURIComponent(placeId) : "");
 }
 
 // ---- Who's being shown it -----------------------------------------------------
@@ -239,7 +248,7 @@ function eventDescription(tour: Tour, listing: ShowingListing, forClient: boolea
   if (listing.summary) lines.push(listing.summary);
   if (listing.mlsNumber) lines.push(`MLS® ${listing.mlsNumber}`);
   if (listing.url) lines.push(`Listing: ${listing.url}`);
-  lines.push(`Map: ${mapUrl(listing.address)}`);
+  lines.push(`Map: ${mapUrl(listing.address, tour.appointmentAddress ? tour.listingId.slice(7) : undefined)}`);
   if (tour.notes) lines.push("", tour.notes);
   if (forClient) {
     lines.push("", `${AGENT.name} · ${AGENT.business}`, `${AGENT.phone} · ${AGENT.email}`);
@@ -254,7 +263,7 @@ function eventDescription(tour: Tour, listing: ShowingListing, forClient: boolea
 function googleEvent(tour: Tour, listing: ShowingListing, client: ShowingClient | null, inviteClient: boolean) {
   const street = showingStreetLine(listing.address);
   return {
-    summary: inviteClient ? `Showing: ${street} with ${AGENT.name}` : `Showing: ${street}${client ? ` — ${client.name}` : ""}`,
+    summary: inviteClient ? `${visitName(tour)}: ${street} with ${AGENT.name}` : `${visitName(tour)}: ${street}${client ? ` — ${client.name}` : ""}`,
     description: eventDescription(tour, listing, inviteClient, client),
     location: listing.address,
     start: { dateTime: tour.scheduledFor, timeZone: SHOWING_TIME_ZONE },
@@ -307,7 +316,7 @@ export function buildShowingIcs(tour: Tour, listing: ShowingListing, client: Sho
     `DTSTAMP:${icsStamp(new Date().toISOString())}`,
     `DTSTART:${icsStamp(tour.scheduledFor)}`,
     `DTEND:${icsStamp(endOf(tour))}`,
-    `SUMMARY:${icsEscape(`Showing: ${showingStreetLine(listing.address)} with ${AGENT.name}`)}`,
+    `SUMMARY:${icsEscape(`${visitName(tour)}: ${showingStreetLine(listing.address)} with ${AGENT.name}`)}`,
     `DESCRIPTION:${icsEscape(eventDescription(tour, listing, true, client))}`,
     `LOCATION:${icsEscape(listing.address)}`,
     ...(listing.url ? [`URL:${listing.url}`] : []),
@@ -316,7 +325,7 @@ export function buildShowingIcs(tour: Tour, listing: ShowingListing, client: Sho
     `STATUS:${cancel ? "CANCELLED" : "CONFIRMED"}`,
     ...(cancel
       ? []
-      : ["BEGIN:VALARM", "TRIGGER:-PT1H", "ACTION:DISPLAY", `DESCRIPTION:${icsEscape(`Showing: ${showingStreetLine(listing.address)}`)}`, "END:VALARM"]),
+      : ["BEGIN:VALARM", "TRIGGER:-PT1H", "ACTION:DISPLAY", `DESCRIPTION:${icsEscape(`${visitName(tour)}: ${showingStreetLine(listing.address)}`)}`, "END:VALARM"]),
     "END:VEVENT",
     "END:VCALENDAR",
   ];
@@ -333,14 +342,15 @@ async function emailInvite(
   const street = showingStreetLine(listing.address);
   const subject =
     kind === "cancel"
-      ? `Cancelled: showing at ${street}`
+      ? `Cancelled: ${visitName(tour).toLowerCase()} at ${street}`
       : kind === "update"
-        ? `Updated: showing at ${street} — ${formatInZone(tour.scheduledFor, SHOWING_TIME_ZONE)}`
-        : `Showing at ${street} — ${formatInZone(tour.scheduledFor, SHOWING_TIME_ZONE)}`;
+        ? `Updated: ${visitName(tour).toLowerCase()} at ${street} — ${formatInZone(tour.scheduledFor, SHOWING_TIME_ZONE)}`
+        : `${visitName(tour)} at ${street} — ${formatInZone(tour.scheduledFor, SHOWING_TIME_ZONE)}`;
   const r = await sendEmail({
     to: client.email!,
     subject,
     html: buildShowingEmailHtml({
+      listingAppointment: !!tour.appointmentAddress,
       kind,
       clientName: client.name,
       preferencesUrl: preferencesUrl(client.email!),
@@ -351,7 +361,7 @@ async function emailInvite(
       mlsNumber: listing.mlsNumber,
       listingUrl: listing.url,
       photoUrl: listing.photoUrl,
-      mapUrl: mapUrl(listing.address),
+      mapUrl: mapUrl(listing.address, tour.appointmentAddress ? tour.listingId.slice(7) : undefined),
       note: tour.notes,
       origin: publicOrigin(),
     }),
@@ -364,7 +374,7 @@ async function emailInvite(
       },
     ],
     // Opens and clicks show on the client's CRM timeline (server/tracking.ts).
-    track: { kind: "showing", contactFubId: tour.contactFubId },
+    track: { kind: tour.appointmentAddress ? "listing_appointment" : "showing", contactFubId: tour.contactFubId },
   });
   return r.ok ? { ok: true } : { ok: false, error: r.error };
 }
@@ -400,7 +410,7 @@ export async function syncShowing(userId: number, tourId: number, opts: { change
   const save = (patch: Partial<Tour>) => {
     tour = storage.updateTour(tourId, patch) ?? tour;
   };
-  const listing = resolveShowingListing(tour.listingId);
+  const listing = tourProperty(tour);
   const client = showingClient(tour);
   const cancelled = tour.status === "cancelled";
   const invited = !!tour.inviteChannel;
@@ -519,7 +529,7 @@ export async function resendInvite(userId: number, tourId: number): Promise<Deli
     googleCalendarReady(userId) &&
     !isOwnAddress(client0?.email, userId)
   ) {
-    const listing = resolveShowingListing(tour.listingId);
+    const listing = tourProperty(tour);
     const client = showingClient(tour);
     const path = `/events/${encodeURIComponent(tour.googleEventId)}?sendUpdates=all`;
     const r = await calendarRequest(userId, "PATCH", path, googleEvent(tour, listing, client, true));
@@ -561,5 +571,5 @@ export interface ShowingView extends Tour {
 }
 
 export function toShowingView(tour: Tour): ShowingView {
-  return { ...tour, endsAt: endOf(tour), listing: resolveShowingListing(tour.listingId), client: showingClient(tour) };
+  return { ...tour, endsAt: endOf(tour), listing: tourProperty(tour), client: showingClient(tour) };
 }

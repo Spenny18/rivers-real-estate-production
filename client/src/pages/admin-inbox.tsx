@@ -95,6 +95,7 @@ interface ActivityEvent {
 }
 
 interface Listing {
+  source?: string;
   mlsNumber: string | null;
   address: string;
   summary: string | null;
@@ -1291,13 +1292,13 @@ function ContactPanel({ data, onInsert }: { data: ContactData; onInsert: (l: Lis
 
       <ContactPropertyAlerts fubId={data.contact.fubId} contactName={data.contact.name} variant="panel" />
 
-      <Section title="SHOWINGS" icon={Calendar} count={p.showings.length} action={{ label: "Book", onClick: () => setBooking(true), testId: "panel-book-showing" }}>
+      <Section title="APPOINTMENTS" icon={Calendar} count={p.showings.length} action={{ label: "Book", onClick: () => setBooking(true), testId: "panel-book-showing" }}>
         {p.showings.length === 0 ? (
-          <Empty>No showings.</Empty>
+          <Empty>No appointments.</Empty>
         ) : (
           p.showings.slice(0, 6).map((s) => (
             <div key={s.id} className="text-[12.5px] flex justify-between gap-2">
-              <span className="truncate">{showingStreetLine(s.listing.address)}</span>
+              <span className="truncate">{s.listing.source === "google" ? "Listing appt · " : "Showing · "}{showingStreetLine(s.listing.address)}</span>
               <span className="text-muted-foreground shrink-0">
                 {new Date(s.scheduledFor).toLocaleDateString("en-CA", { month: "short", day: "numeric" })} · {s.status}
               </span>

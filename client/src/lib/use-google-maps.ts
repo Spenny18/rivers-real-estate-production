@@ -14,6 +14,7 @@ function loadConfig(): Promise<{ googleMapsApiKey: string }> {
   if (configPromise) return configPromise;
   configPromise = fetch(apiUrl("/api/public/config"))
     .then((r) => r.json())
+    .then((config) => ({googleMapsApiKey: config.googleMapsKey || config.googleMapsApiKey || ""}))
     .catch(() => ({ googleMapsApiKey: "" }));
   return configPromise;
 }

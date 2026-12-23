@@ -21,7 +21,7 @@ import { isUnsubscribed } from "./email-prefs";
 import { isValidTimeZone, locationLabel, zonedParts, zonedTimeToUtc } from "./booking";
 import { publicOrigin } from "./origin";
 import { AGENT } from "./brand";
-import { SHOWING_TIME_ZONE, resolveShowingListing, showingClient } from "./showings";
+import { SHOWING_TIME_ZONE, tourProperty, showingClient } from "./showings";
 import { showingStreetLine } from "@shared/showing-address";
 import type { Booking, BookingEventType, Tour } from "@shared/schema";
 
@@ -58,7 +58,7 @@ function whenPhrase(startIso: string, now: Date, tz: string): string {
 }
 
 export function buildReminderText(tour: Tour, now = new Date()): string {
-  const listing = resolveShowingListing(tour.listingId);
+  const listing = tourProperty(tour);
   const client = showingClient(tour);
   const first = client?.name.trim().split(/\s+/)[0];
   const when = whenPhrase(tour.scheduledFor, now, SHOWING_TIME_ZONE);
@@ -66,7 +66,7 @@ export function buildReminderText(tour: Tour, now = new Date()): string {
   const town = listing.address.split(",").map((s) => s.trim()).find((p, i) => i > 0 && !/^\d/.test(p) && !/^(AB|Alberta)$/i.test(p));
   const place = `${showingStreetLine(listing.address)}${town ? `, ${town}` : ""}`;
   return [
-    `Hi${first ? ` ${first}` : ""}, a reminder of your showing ${when} at ${place}.`,
+    `Hi${first ? ` ${first}` : ""}, a reminder of your ${tour.appointmentAddress ? "listing appointment" : "showing"} ${when} at ${place}.`,
     tour.notes ? tour.notes.trim() : null,
     `Reply here if anything changes. See you there!`,
     `${AGENT.name}, ${AGENT.business}`,

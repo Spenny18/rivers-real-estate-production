@@ -1,3 +1,4 @@
+import { NewShowingDialog } from "@/components/showings";
 import { PushNotificationsCard } from "@/components/push-notifications";
 import { CommunityReportSubsPanel } from "@/components/community-reports";
 import { LeadTextsCard } from "@/components/lead-texts";
@@ -55,6 +56,7 @@ export default function LeadsPage() {
     [leads],
   );
 
+  const [bookingLead, setBookingLead] = useState<Lead | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [filter, setFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -373,9 +375,9 @@ export default function LeadsPage() {
                       variant="outline"
                       size="sm"
                       className="h-11 rounded-sm font-display tracking-[0.14em] text-[11px]"
-                      data-testid="button-book-tour"
+                      onClick={()=>setBookingLead(selected)} data-testid="button-book-tour"
                     >
-                      <CalendarPlus className="w-3.5 h-3.5 mr-1.5" /> BOOK TOUR
+                      <CalendarPlus className="w-3.5 h-3.5 mr-1.5" /> BOOK APPT
                     </Button>
                     <Button
                       asChild
@@ -413,6 +415,7 @@ export default function LeadsPage() {
             )}
           </div>
         </Card>
+        {bookingLead && <NewShowingDialog open forLead={bookingLead} onOpenChange={open=>{if(!open)setBookingLead(null)}} />}
       </div>
     </AppShell>
   );

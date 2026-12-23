@@ -2,6 +2,7 @@
 // → calendar invite) and the row each showing renders as. Server side is
 // server/showings.ts and server/showing-routes.ts.
 
+import { AppointmentAddress, type AppointmentPlace } from "./appointment-address";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -34,7 +35,7 @@ import type { CrmContactLite } from "@/lib/esign-types";
 import { showingStreetLine } from "@shared/showing-address";
 
 export interface ShowingListing {
-  source: "mls" | "managed" | "unknown";
+  source: "mls" | "managed" | "unknown" | "google";
   mlsNumber: string | null;
   address: string;
   summary: string | null;
@@ -159,6 +160,7 @@ export function NewShowingDialog({
   onOpenChange,
   day,
   forContact,
+  forLead,
   onCreated,
 }: {
   open: boolean;
@@ -166,10 +168,13 @@ export function NewShowingDialog({
   day?: Date;
   /** Start with this CRM contact as the client (from their contact screen). */
   forContact?: CrmContactLite | null;
+  forLead?: {id:number; name:string; email:string; phone:string|null};
   onCreated?: (showing: ShowingView) => void;
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const [seller, setSeller] = useState(false);
+  const [place,setPlace] = useState<AppointmentPlace | null>(null);
   const [propertyQuery, setPropertyQuery] = useState("");
   const [picked, setPicked] = useState<ShowingListing | null>(null);
   const [startsAt, setStartsAt] = useState(() => defaultStart(day));
@@ -194,6 +199,7 @@ export function NewShowingDialog({
   }, [open, forContact?.fubId]);
 
   const reset = () => {
+    setSeller(false); setPlace(null);
     setPropertyQuery("");
     setPicked(null);
     setDuration(60);
@@ -213,12 +219,12 @@ export function NewShowingDialog({
   const looksLikeMls = /^[a-z]\d{5,}$/i.test(typed);
   const mlsLookup = useQuery<ShowingListing>({
     queryKey: [`/api/admin/showings/listing?mls=${encodeURIComponent(typed.toUpperCase())}`],
-    enabled: !picked && looksLikeMls,
+    enabled: open && !seller && !picked && looksLikeMls,
     retry: false,
   });
   const addressSearch = useQuery<ShowingListing[]>({
     queryKey: [`/api/admin/showings/listing-search?q=${encodeURIComponent(typed)}`],
-    enabled: !picked && !looksLikeMls && typed.length >= 3,
+    enabled: open && !seller && !picked && !looksLikeMls && typed.length >= 3,
   });
   const propertyMatches: ShowingListing[] = looksLikeMls ? (mlsLookup.data ? [mlsLookup.data] : []) : addressSearch.data ?? [];
   const searchingProperty = looksLikeMls ? mlsLookup.isFetching : addressSearch.isFetching;
@@ -235,13 +241,14 @@ export function NewShowingDialog({
     enabled: open,
   });
 
-  const clientEmail = manual ? email.trim() : contact?.email ?? "";
-  const hasClient = manual ? !!name.trim() : !!contact;
+  const clientEmail = forLead?.email ?? (manual ? email.trim() : contact?.email ?? "");
+  const hasClient = !!forLead || (manual ? !!name.trim() : !!contact);
 
   const create = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/admin/showings", {
-        mlsNumber: picked?.mlsNumber ?? "",
+        ...(seller ? {kind:"listing",address:place?.address,placeId:place?.placeId} : {mlsNumber:picked?.mlsNumber}),
+        leadId: forLead?.id,
         startsAt: new Date(startsAt).toISOString(),
         durationMinutes: duration,
         contactFubId: manual ? null : contact?.fubId ?? null,
@@ -256,26 +263,31 @@ export function NewShowingDialog({
     onSuccess: ({ showing, delivery }) => {
       invalidateShowings(qc);
       const m = describeDelivery(delivery, showing.client?.name);
-      toast({ title: m.failed ? m.title : "Showing booked", description: m.description, variant: m.failed ? "destructive" : undefined });
+      toast({ title: m.failed ? m.title : seller ? "Listing appointment booked" : "Showing booked", description: m.description, variant: m.failed ? "destructive" : undefined });
       reset();
       onOpenChange(false);
       onCreated?.(showing);
     },
-    onError: (e: any) => toast({ title: "Couldn't book the showing", description: e?.message ?? "Try again.", variant: "destructive" }),
+    onError: (e: any) => toast({ title: "Couldn't book the appointment", description: e?.message ?? "Try again.", variant: "destructive" }),
   });
 
   const canSubmit =
-    !!listing && hasClient && !!startsAt && !create.isPending && (!notify || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail));
+    (seller ? !!place : !!listing) && hasClient && !!startsAt && !create.isPending && (!notify || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="font-serif text-2xl">New showing</DialogTitle>
+          <DialogTitle className="font-serif text-2xl">{seller ? "New listing appointment" : "New showing"}</DialogTitle>
         </DialogHeader>
         <div className="space-y-5">
-          {/* Property */}
-          <div>
+          <div className="grid grid-cols-2 gap-1 bg-muted p-1 rounded-md" role="group" aria-label="Appointment type">
+            {[false,true].map(isSeller => <Button key={String(isSeller)} type="button"
+              aria-pressed={seller===isSeller} variant={seller===isSeller ? "default" : "ghost"}
+              className="px-1 text-xs sm:text-sm" disabled={create.isPending}
+              onClick={()=>setSeller(isSeller)}>{isSeller ? "Listing appointment" : "Showing"}</Button>)}
+          </div>
+          {seller ? <AppointmentAddress place={place} onPick={setPlace} /> : <div>
             <label className="eyebrow text-muted-foreground block mb-1.5">Property</label>
             {listing ? (
               <div className="flex gap-3 rounded-sm border border-border p-2.5" data-testid="showing-listing-preview">
@@ -347,7 +359,7 @@ export function NewShowingDialog({
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           {/* When */}
           <div className="grid grid-cols-[1fr_auto] gap-3">
@@ -378,8 +390,8 @@ export function NewShowingDialog({
             </div>
           </div>
 
-          {/* Client */}
-          <div>
+          {forLead ? <div className="rounded border p-3 text-sm"><strong>{forLead.name}</strong>
+            <p>{[forLead.email,forLead.phone].filter(Boolean).join(" · ")}</p></div> : <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="eyebrow text-muted-foreground">Client</label>
               <button
@@ -447,7 +459,7 @@ export function NewShowingDialog({
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Note */}
           <div>
@@ -456,7 +468,7 @@ export function NewShowingDialog({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               rows={3}
-              placeholder="e.g. Meet out front — I'll have the lockbox code."
+              placeholder={seller ? "Optional meeting details for the homeowner" : "e.g. Meet out front — I'll have the lockbox code."}
               className="w-full text-[14px] leading-relaxed rounded-sm border border-border bg-transparent p-3 resize-y"
             />
           </div>
@@ -474,7 +486,7 @@ export function NewShowingDialog({
                     : "Neither Google Calendar nor email sending is set up, so no invite can be sent."}
                 {notify && !hasClient ? "" : notify && !clientEmail ? " This client has no email address." : ""}
                 {notify && status?.sms
-                  ? (manual ? phone.trim() : contact?.phone)
+                  ? (forLead?.phone || (manual ? phone.trim() : contact?.phone))
                     ? " They'll also get a text reminder the morning of."
                     : " Add a phone number and they'll also get a text reminder the morning of."
                   : ""}
@@ -495,7 +507,7 @@ export function NewShowingDialog({
                 </>
               ) : (
                 <>
-                  <CalendarCheck className="h-3.5 w-3.5 mr-2" /> {notify ? "BOOK & SEND INVITE" : "BOOK SHOWING"}
+                  <CalendarCheck className="h-3.5 w-3.5 mr-2" /> {notify ? "BOOK & SEND INVITE" : seller ? "BOOK APPOINTMENT" : "BOOK SHOWING"}
                 </>
               )}
             </Button>
@@ -567,7 +579,7 @@ export function ShowingRow({ showing }: { showing: ShowingView }) {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground mb-1">
               <Clock className="w-3 h-3" strokeWidth={1.6} />
-              {formatTime(showing.scheduledFor)}–{formatTime(showing.endsAt)}
+              {showing.listing.source === "google" && "Listing appointment · "}{formatTime(showing.scheduledFor)}–{formatTime(showing.endsAt)}
               <Badge
                 variant="outline"
                 className={`rounded-sm font-display tracking-[0.1em] text-[9px] uppercase border ${
