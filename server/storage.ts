@@ -1398,6 +1398,7 @@ try {
     }
     // Showings: client snapshot + invite tracking (see tours in shared/schema.ts).
     const add: Array<[string, string]> = [
+      ["appointment_address", "TEXT"],
       ["duration_minutes", "INTEGER NOT NULL DEFAULT 60"],
       ["client_name", "TEXT"],
       ["client_email", "TEXT"],
@@ -4082,6 +4083,7 @@ export class DatabaseStorage implements IStorage {
       .insert(tours)
       .values({
         listingId: data.listingId,
+        appointmentAddress: data.appointmentAddress ?? null,
         leadId: data.leadId ?? null,
         scheduledFor: data.scheduledFor,
         status: data.status ?? "requested",

@@ -762,6 +762,7 @@ export function buildBookingRescheduleHtml(
 // calendar; this is the human-readable side of it.
 
 export interface ShowingEmailData {
+  listingAppointment?: boolean;
   kind: "invite" | "update" | "cancel";
   clientName: string;
   /** Already formatted, e.g. "Thursday, October 9, 2026 at 2:00 PM MDT" */
@@ -781,6 +782,7 @@ export interface ShowingEmailData {
 }
 
 export function buildShowingEmailHtml(d: ShowingEmailData): string {
+  const visit = d.listingAppointment ? "listing appointment" : "showing";
   const firstName = d.clientName.trim().split(/\s+/)[0] || "there";
   const cancelled = d.kind === "cancel";
   const accent = cancelled ? BRAND.mute : BRAND.forest;
@@ -791,14 +793,14 @@ export function buildShowingEmailHtml(d: ShowingEmailData): string {
       ? `<tr><td style="padding:20px 36px 0;"><img src="${escapeAttr(d.photoUrl)}" alt="${escapeAttr(d.address)}" width="528" style="display:block;width:100%;max-width:528px;height:auto;border:0;" /></td></tr>`
       : "";
   return bookingShell({
-    eyebrow: cancelled ? "SHOWING CANCELLED" : d.kind === "update" ? "SHOWING UPDATED" : "SHOWING CONFIRMED",
+    eyebrow: visit.toUpperCase() + (cancelled ? " CANCELLED" : d.kind === "update" ? " UPDATED" : " CONFIRMED"),
     heading: cancelled
-      ? "This showing is cancelled."
+      ? `This ${visit} is cancelled.`
       : d.kind === "update"
-        ? "Your showing has changed."
+        ? `Your ${visit} has changed.`
         : `See you there, ${escapeAttr(firstName)}.`,
     intro: cancelled
-      ? `The showing at ${escapeAttr(d.address)} won't go ahead as planned. I'll be in touch about another time.`
+      ? `The ${visit} at ${escapeAttr(d.address)} won't go ahead as planned. I'll be in touch about another time.`
       : `The calendar invitation attached to this email will add it to your calendar${d.kind === "update" ? " and replace the old time" : ""}. Questions before then? Just reply.`,
     accent,
     origin: d.origin,
@@ -827,7 +829,7 @@ export function buildShowingEmailHtml(d: ShowingEmailData): string {
           ? `
       <tr><td style="padding:18px 36px 0;">
         <p style="font-size:11px;color:${BRAND.mute};line-height:1.6;margin:0;">
-          Don't want reminders before showings? Turn them off in your
+          Don't want reminders before ${visit}s? Turn them off in your
           <a href="${escapeAttr(d.preferencesUrl)}" style="color:${BRAND.mute};">email preferences</a>.
         </p>
       </td></tr>`

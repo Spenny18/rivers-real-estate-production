@@ -52,6 +52,7 @@ export const EMAIL_KINDS: Record<string, string> = {
   newsletter_test: "Newsletter test",
   booking: "Booking confirmation or change",
   showing: "Showing invite",
+  listing_appointment: "Listing appointment invite",
   esign: "E-signature",
   home_value: "Home valuation",
   market_report: "Market report request",

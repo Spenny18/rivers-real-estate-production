@@ -18,7 +18,7 @@
  */
 import type { Express, Request, Response, NextFunction } from "express";
 import crypto from "node:crypto";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, isNull } from "drizzle-orm";
 import { db } from "./storage";
 import {
   accountUsers,
@@ -607,7 +607,7 @@ export function registerAccountRoutes(app: Express) {
     const rows = db
       .select()
       .from(tours)
-      .where(eq(tours.leadId, userLeadId))
+      .where(and(eq(tours.leadId, userLeadId), isNull(tours.appointmentAddress)))
       .orderBy(desc(tours.createdAt))
       .all();
     res.json({ tours: rows });
@@ -687,6 +687,7 @@ export function registerAccountRoutes(app: Express) {
         .where(
           and(
             eq(tours.id, id),
+            isNull(tours.appointmentAddress),
             eq(tours.leadId, req.accountUser!.leadId),
           ),
         )

@@ -51,14 +51,14 @@ export function ContactRecords({ contact }: { contact: CrmContactLite }) {
   return (
     <div className="space-y-5" data-testid="contact-records">
       <div>
-        <Heading title={`SHOWINGS${upcoming.length ? ` (${upcoming.length})` : ""}`} action={{ label: "Book a showing", onClick: () => setBooking(true), testId: "crm-book-showing" }} />
+        <Heading title={`APPOINTMENTS${upcoming.length ? ` (${upcoming.length})` : ""}`} action={{ label: "Book appointment", onClick: () => setBooking(true), testId: "crm-book-showing" }} />
         {upcoming.length === 0 ? (
-          <p className={muted}>No showings.</p>
+          <p className={muted}>No appointments.</p>
         ) : (
           <div className="space-y-1">
             {upcoming.map((s) => (
               <div key={s.id} className="flex justify-between gap-3 text-[13px]">
-                <span className="truncate">{showingStreetLine(s.listing.address)}</span>
+                <span className="truncate">{s.listing.source === "google" ? "Listing appointment · " : "Showing · "}{showingStreetLine(s.listing.address)}</span>
                 <span className="text-muted-foreground shrink-0">
                   {new Date(s.scheduledFor).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {s.status}
                 </span>

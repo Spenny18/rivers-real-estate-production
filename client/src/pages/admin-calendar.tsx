@@ -134,7 +134,7 @@ export default function AdminCalendarPage() {
               Calendar
             </h1>
             <p className="text-sm text-muted-foreground mt-1.5">
-              Showings, with calendar invites to your clients.
+              Showings and listing appointments with optional client invites.
               {pendingRequests > 0 && (
                 <span className="text-amber-700 dark:text-amber-400">
                   {" "}
@@ -150,7 +150,7 @@ export default function AdminCalendarPage() {
               onClick={() => setCreating(true)}
               data-testid="button-new-showing"
             >
-              <Plus className="w-3.5 h-3.5 mr-1.5" /> NEW SHOWING
+              <Plus className="w-3.5 h-3.5 mr-1.5" /> NEW APPOINTMENT
             </Button>
             <Button
               variant="outline"
@@ -238,7 +238,7 @@ export default function AdminCalendarPage() {
                                 SHOWING_STATUS_STYLES[e.showing.status] ?? SHOWING_STATUS_STYLES.requested
                               }`}
                             >
-                              {formatTime(e.at)} · {showingStreetLine(e.showing.listing.address)}
+                              {formatTime(e.at)} · {e.showing.listing.source === "google" && "Listing appt · "}{showingStreetLine(e.showing.listing.address)}
                             </div>
                           ) : (
                             <div
@@ -270,7 +270,7 @@ export default function AdminCalendarPage() {
                   onClick={() => setCreating(true)}
                   className="text-[12px] underline underline-offset-2 text-muted-foreground hover:text-foreground"
                 >
-                  Add a showing
+                  Add an appointment
                 </button>
               </div>
               <div className="font-serif text-xl mb-3" style={{ letterSpacing: "-0.01em" }}>
@@ -294,7 +294,7 @@ export default function AdminCalendarPage() {
             </div>
 
             <div>
-              <div className="eyebrow text-muted-foreground mb-2">Upcoming showings · next 8</div>
+              <div className="eyebrow text-muted-foreground mb-2">Upcoming appointments · next 8</div>
               {isLoading ? (
                 <div className="text-sm text-muted-foreground">Loading…</div>
               ) : upcoming.length === 0 ? (
@@ -323,7 +323,7 @@ export default function AdminCalendarPage() {
                           </Badge>
                         )}
                       </div>
-                      <div className="text-sm font-medium truncate mt-1">{showingStreetLine(s.listing.address)}</div>
+                      <div className="text-sm font-medium truncate mt-1">{s.listing.source === "google" && "Listing appt · "}{showingStreetLine(s.listing.address)}</div>
                       {s.client && <div className="text-xs text-muted-foreground truncate mt-0.5">with {s.client.name}</div>}
                     </button>
                   ))}

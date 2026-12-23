@@ -336,7 +336,7 @@ export function contactProperties(input: {
 }): ContactProperty[] {
   const byKey = new Map<string, ContactProperty & { views: number; order: string[] }>();
   const add = (l: ShowingListing, reason: string, at: string) => {
-    if (l.source === "unknown") return;
+    if (l.source === "unknown" || l.source === "google") return;
     const key = l.mlsNumber ?? l.url ?? l.address;
     let p = byKey.get(key);
     if (!p) {

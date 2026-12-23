@@ -134,6 +134,8 @@ export type Message = typeof messages.$inferSelect;
 // right person after a CRM contact is edited or a lead is deleted; leadId and
 // contactFubId only link back.
 export const tours = sqliteTable("tours", {
+  // Listing appointments store the selected Google address and use google:<place ID> as listingId.
+  appointmentAddress: text("appointment_address"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   listingId: text("listing_id").notNull(),
   leadId: integer("lead_id"),

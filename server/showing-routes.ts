@@ -31,7 +31,7 @@ type Middleware = (req: Request, res: Response, next: NextFunction) => void;
 const isoDate = z.string().refine((v) => Number.isFinite(Date.parse(v)), "A valid date and time is required");
 
 const createSchema = z.object({
-  mlsNumber: z.string().trim().min(3, "Enter an MLS number"),
+  leadId: z.number().int().positive().optional(),
   startsAt: isoDate,
   durationMinutes: z.number().int().min(15).max(240).default(60),
   contactFubId: z.string().trim().optional().nullable(),
@@ -40,7 +40,12 @@ const createSchema = z.object({
   clientPhone: z.string().trim().max(40).optional().nullable(),
   notes: z.string().max(2000).optional().nullable(),
   notifyClient: z.boolean().default(true),
-});
+}).and(z.union([
+  z.object({ kind: z.literal("showing").optional(), mlsNumber: z.string().trim().min(3), address: z.never().optional(), placeId: z.never().optional() }),
+  z.object({ kind: z.literal("listing"), mlsNumber: z.never().optional(),
+    address: z.string().trim().min(5).max(500).regex(/^[^<>\r\n]+$/),
+    placeId: z.string().trim().min(1).max(512).regex(/^[A-Za-z0-9_-]+$/) }),
+]));
 
 const patchSchema = z.object({
   startsAt: isoDate.optional(),
@@ -105,25 +110,28 @@ export function registerShowingRoutes(app: Express, deps: { requireAuth: Middlew
     const parsed = createSchema.safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json({ message: firstIssue(parsed.error) });
     const b = parsed.data;
-    const mls = normalizeMlsNumber(b.mlsNumber);
-    if (resolveShowingListing(mls).source !== "mls") {
+    const mls = b.kind === "listing" ? null : normalizeMlsNumber(b.mlsNumber);
+    if (mls !== null && resolveShowingListing(mls).source !== "mls") {
       return res.status(404).json({ message: `No listing found for MLS® ${mls}` });
     }
 
     // A CRM contact fills in whatever the form left blank.
     const contact = b.contactFubId ? storage.getCrmContact(b.contactFubId) : undefined;
     if (b.contactFubId && !contact) return res.status(404).json({ message: "That contact isn't in the CRM" });
-    const clientName = b.clientName?.trim() || contact?.name || null;
-    const clientEmail = b.clientEmail?.trim() || contact?.email || null;
-    const clientPhone = b.clientPhone?.trim() || contact?.phone || null;
+    const lead = b.leadId ? storage.getLead(b.leadId) : undefined;
+    if (b.leadId && (!lead || contact)) return res.status(400).json({message:"Choose a valid lead or CRM contact."});
+    const clientName = lead?.name || b.clientName?.trim() || contact?.name || null;
+    const clientEmail = lead?.email || b.clientEmail?.trim() || contact?.email || null;
+    const clientPhone = lead?.phone || b.clientPhone?.trim() || contact?.phone || null;
     if (!clientName) return res.status(400).json({ message: "Choose a client or enter their name" });
     if (b.notifyClient && !clientEmail) {
       return res.status(400).json({ message: "The client needs an email address to receive an invite" });
     }
 
     const tour = storage.createTour({
-      listingId: mls,
-      leadId: null,
+      listingId: b.kind === "listing" ? "google:" + b.placeId : mls!,
+      appointmentAddress: b.kind === "listing" ? b.address : null,
+      leadId: lead?.id ?? null,
       scheduledFor: new Date(b.startsAt).toISOString(),
       status: "confirmed",
       notes: b.notes?.trim() || null,
