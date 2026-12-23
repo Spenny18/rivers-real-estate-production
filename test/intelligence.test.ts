@@ -195,3 +195,54 @@ test("Calgary district and community filters scope supply, sales and recent acti
     assert.equal(intelligence(sqlite).inventory.n, 4);
   })();
 });
+
+import { parsePriceRange } from "../shared/market-price";
+
+test("market prices accept formatted CAD and reject malformed or reversed ranges", () => {
+  assert.deepEqual(parsePriceRange("$500,000", "750000"), {min:500000, max:750000});
+  assert.deepEqual(parsePriceRange("", "500000"), {min:undefined, max:500000});
+  for (const bad of ["-1", "0.5", "1,23", "500k", "1e6", ["1"], "9007199254740992"]) {
+    assert.equal(parsePriceRange(bad, ""), null);
+  }
+  assert.equal(parsePriceRange("500001", "500000"), null);
+});
+
+test("price bounds combine with location using asking prices for inventory and closing prices for sales", () => {
+  sqlite.transaction(() => {
+    sqlite.exec("DELETE FROM mls_history; DELETE FROM mls_listings");
+    const today = market(sqlite).today;
+    const zone = "CAL Zone CC";
+    const list = sqlite.prepare(`INSERT INTO mls_listings
+      (id,mls_number,full_address,list_price,city,status,property_type,property_sub_type,
+       district,subdivision,list_date,synced_at,created_at)
+      VALUES (?, ?, 'Fixture', ?, 'Calgary','Active','Residential',?,?,?,?,?,?)`);
+    const sold = sqlite.prepare(`INSERT INTO mls_history
+      (id,city,status,property_type,property_sub_type,district,subdivision,list_price,close_price,close_date,synced_at)
+      VALUES (?, 'Calgary','S','Residential',?,?,?,?,?,?,?)`);
+    for (const [id, type, area, ask, close] of [
+      ["a","Apartment","Beltline",500000,499999],
+      ["b","Apartment","Beltline",600000,500000],
+      ["c","Detached","Beltline",600001,600000],
+      ["d","Detached","Hillhurst",550000,550000],
+      ["e","Detached","Beltline",499999,600001],
+    ] as const) {
+      list.run(id,id,ask,type,zone,area,today,today,today);
+      sold.run(id,type,zone,area,ask,close,today,today);
+    }
+    const price = { min: 500000, max: 600000 };
+    const r = market(sqlite, zone, "Beltline", price);
+    assert.equal(r.inventory.n, 2);
+    assert.equal(r.inventory.apartment, 2);
+    assert.equal(r.inventory.detached, 0);
+    assert.equal(r.sales30.apartment, 1);
+    assert.equal(r.sales30.detached, 1);
+    assert.equal(r.series[0].n, 2);
+    assert.deepEqual(r.recent.map(x=>x.mls).sort(), ["b","c"]);
+    assert.deepEqual(r.newest.map(x=>x.mls).sort(), ["a","b"]);
+    assert.equal(market(sqlite, zone, "", price).inventory.n, 3);
+    assert.equal(market(sqlite, "", "", {min:600000}).inventory.n, 2);
+    assert.equal(market(sqlite, "", "", {max:500000}).sales30.n, 2);
+    assert.equal(market(sqlite, "", "", {min:800000}).sales30.n, 0);
+    assert.equal(market(sqlite).inventory.n, 5);
+  })();
+});
