@@ -8,6 +8,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ArrowDown, Check, ChevronDown, ChevronRight, ExternalLink, HelpCircle, Home, Loader2, MapPin, Minus, X } from "lucide-react";
 import { apiErrorMessage, apiUrl } from "@/lib/queryClient";
@@ -132,7 +133,7 @@ export function ReportHomes({
   mapChecking,
   mapProgress,
 }: {
-  /** The report request without the homes left out or added, so ticking doesn't refetch. */
+  /** The report request without excluded homes, so they stay visible. */
   query: string;
   excluded: string[];
   included: string[];
@@ -155,12 +156,20 @@ export function ReportHomes({
   const homes = useQuery<{ homes: MatchedHome[]; criteria: Array<{ key: string; label: string }>; truncated: boolean }>({
     queryKey: [`/api/admin/market/reports/homes?${query}`],
   });
+  const [mlsInput, setMlsInput] = useState("");
+  const [mls, setMls] = useState("");
+  const lookup = useQuery<{ homes: MatchedHome[]; criteria: Array<{ key: string; label: string }> }>({
+    queryKey: [`/api/admin/market/reports/homes?${query}&mls=${encodeURIComponent(mls)}`],
+    enabled: !!mls,
+  });
+  const found = lookup.data?.homes[0];
   const out = useMemo(() => new Set(excluded), [excluded]);
   const added = useMemo(() => new Set(included), [included]);
   const criteria = homes.data?.criteria ?? [];
 
   const all = homes.data?.homes ?? [];
   const inReport = (h: MatchedHome) => (h.fits || added.has(h.id)) && !out.has(h.id);
+  const foundKept = found && (added.has(found.id) || all.some((home) => home.id === found.id && inReport(home))) && !out.has(found.id);
   const closeCount = all.filter((h) => !h.fits).length;
   // Close matches show when asked for, and always once ticked in.
   const list = all.filter((h) => h.fits || showClose || added.has(h.id));
@@ -219,6 +228,48 @@ export function ReportHomes({
       </button>
       {open && (
         <div className="border-t border-border">
+          <div className="space-y-2 px-4 py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="report-mls">MLS number</label>
+              <input
+                id="report-mls"
+                value={mlsInput}
+                onChange={(event) => { setMlsInput(event.target.value); setMls(""); }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    setMls(mlsInput.trim().toUpperCase());
+                  }
+                }}
+                className="h-8 rounded-sm border border-border bg-background px-2"
+                placeholder="A2351097"
+                maxLength={24}
+              />
+              <Button type="button" size="sm" variant="outline" disabled={!mlsInput.trim()} onClick={() => setMls(mlsInput.trim().toUpperCase())}>
+                Look up
+              </Button>
+            </div>
+            {mls && (
+              <div aria-live="polite">
+                {lookup.isLoading && "Looking up listing…"}
+                {lookup.error && apiErrorMessage(lookup.error)}
+                {lookup.data && !found && "No listing with that MLS number in this report’s area, property class and date window."}
+                {found && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{found.address ?? found.id} · {STATUS_LABEL[found.status]} · {found.score}% match</span>
+                    <Button type="button" size="sm" variant="outline" disabled={foundKept} onClick={() => {
+                      onToggle(found.id, true);
+                      onInclude(found.id, true);
+                      setShow("all");
+                      setExpanded(found.id);
+                    }}>
+                      {foundKept ? "Included" : "Include in report"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           {homes.isLoading && (
             <div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
               <Loader2 className="w-4 h-4 animate-spin" /> Finding the homes…
