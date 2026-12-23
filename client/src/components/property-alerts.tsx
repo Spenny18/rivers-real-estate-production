@@ -393,6 +393,7 @@ export function ContactPropertyAlerts({
       });
     },
     onSuccess: () => {
+      refresh();
       toast({title: "Selection sent", description: `One email to ${review?.recipient}. No alert was created or changed.`});
       setOpen(false);
       setHomes([]);
@@ -405,6 +406,8 @@ export function ContactPropertyAlerts({
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: key });
+    qc.invalidateQueries({ queryKey: [`/api/admin/inbox/contact/${fubId}`] });
+    qc.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/admin/inbox/conversations") });
     qc.invalidateQueries({ queryKey: ["/api/saved-searches"] });
   };
   const onError = (e: unknown) => toast({ title: "Couldn't do that", description: apiErrorMessage(e), variant: "destructive" });

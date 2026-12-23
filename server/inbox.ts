@@ -13,8 +13,9 @@
 //                server/contact-alerts.ts, fetched by the panel itself
 //   showings     tours (server/showings.ts)
 //   transactions crm_deals (FUB) and deals (the app's own)
-// The only state of its own is when each conversation was last read.
+// Alert history retains settings changes and references to the Email Log.
 
+import { alertThread, installAlertHistory } from "./inbox-alerts";
 import { sqlite, storage } from "./storage";
 import { listActivityForEmail, listTrackedEmailsFor, summarizeActivity } from "./tracking";
 import { findListingByAddress, resolveShowingListing, toShowingView, type ShowingListing } from "./showings";
@@ -30,6 +31,8 @@ sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_crm_contacts_email_norm ON crm_contacts(lower(trim(email)));
   CREATE INDEX IF NOT EXISTS idx_leads_email_norm ON leads(lower(trim(email)));
 `);
+
+installAlertHistory();
 
 // ---- The conversation list ------------------------------------------------------------
 
@@ -55,6 +58,12 @@ const MESSAGES_SQL = `
   SELECT contact_fub_id AS c, occurred_at AS at, 'email' AS kind, direction AS dir,
          subject || ' — ' || substr(coalesce(body_text, ''), 1, 140) AS preview
   FROM inbox_emails
+  UNION ALL
+  SELECT a.contact, a.at, CASE WHEN a.log_id IS NULL THEN 'alert' ELSE 'email' END,
+    CASE WHEN e.status='sent' THEN 'outbound' END,
+    CASE WHEN a.log_id IS NULL THEN 'Property alert ' || CASE WHEN a.action='imported' THEN 'created' ELSE a.action END
+      ELSE a.action || ' · ' || replace(e.status,'_',' ') END || ' — ' || a.label
+  FROM inbox_alert_events a LEFT JOIN email_log e ON e.id=a.log_id
   UNION ALL
   SELECT cc.fub_id, l.created_at, 'inquiry', 'inbound', 'Website inquiry — ' || substr(coalesce(l.message, ''), 1, 140)
   FROM leads l JOIN crm_contacts cc ON cc.email IS NOT NULL AND lower(trim(cc.email)) = lower(trim(l.email))
@@ -126,7 +135,7 @@ export function markRead(contactFubId: string) {
 
 export interface ThreadItem {
   id: string;
-  kind: "email" | "text" | "call" | "note" | "appointment" | "inquiry";
+  kind: "email" | "text" | "call" | "note" | "appointment" | "inquiry" | "alert";
   direction: "inbound" | "outbound" | null;
   at: string;
   subject: string | null;
@@ -158,6 +167,7 @@ export function threadFor(contactFubId: string, limit = 400): ThreadItem[] {
     .all(contactFubId, limit) as any[];
 
   const items: ThreadItem[] = [
+    ...alertThread(contactFubId, limit),
     ...inquiries.map((l) => ({
       id: `lead:${l.id}`,
       kind: "inquiry" as const,

@@ -52,7 +52,7 @@ import { MergeFieldPicker, insertAtCursor } from "@/components/merge-field-picke
 import type { MessageTemplate } from "@/pages/admin-templates";
 import { TemplatePicker } from "@/components/template-picker";
 import { AttachButton, AttachmentChips, useAttachments } from "@/components/email-attachments";
-import { ContactPropertyAlerts } from "@/components/property-alerts";
+import { ContactPropertyAlerts, alertFilterChips } from "@/components/property-alerts";
 import { ContactTagsEditor } from "@/components/tags";
 import { ContactAutomations } from "@/components/contact-automations";
 import { NewShowingDialog } from "@/components/showings";
@@ -77,7 +77,7 @@ interface Conversation {
 
 interface ThreadItem {
   id: string;
-  kind: "email" | "text" | "call" | "note" | "appointment" | "inquiry";
+  kind: "email" | "text" | "call" | "note" | "appointment" | "inquiry" | "alert";
   direction: "inbound" | "outbound" | null;
   at: string;
   subject: string | null;
@@ -183,7 +183,7 @@ function money(n: number | null | undefined): string {
   return n >= 1_000_000 ? `$${(n / 1_000_000).toFixed(2)}M` : `$${Math.round(n / 1000)}K`;
 }
 
-const KIND_ICON: Record<string, typeof Mail> = { email: Mail, text: MessageSquare, call: Phone, note: StickyNote, appointment: Calendar, inquiry: FileText };
+const KIND_ICON: Record<string, typeof Mail> = { email: Mail, text: MessageSquare, call: Phone, note: StickyNote, appointment: Calendar, inquiry: FileText, alert: Home };
 
 // ---- Page ------------------------------------------------------------------------------
 
@@ -458,7 +458,62 @@ function Conversation({ fubId, status, onBack }: { fubId: string; status?: Inbox
   );
 }
 
+function PropertyHistory({ item }: { item: ThreadItem }) {
+  const [expanded, setExpanded] = useState(false);
+  const m = item.meta;
+  const original = useQuery<{type: "html" | "text"; body: string}>({
+    queryKey: [`/api/admin/email-log/${m.logId}`],
+    enabled: expanded && !!m.logId && !!m.hasBody,
+    retry: false,
+    gcTime: 0,
+  });
+  if (!m.logId) {
+    let criteria: string[] = [];
+    try {
+      criteria = alertFilterChips(JSON.parse(m.filters || "{}")).map(String);
+    } catch { criteria = ["Criteria unavailable"]; }
+    return (
+      <div className="mx-auto w-full max-w-xl rounded-lg border bg-background px-4 py-3 text-sm">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Home className="size-4" />{item.subject} · {stamp(item.at)}
+        </div>
+        <p className="font-medium mt-1 break-words">{item.body}</p>
+        {m.historical && <p className="text-xs text-muted-foreground">Settings at import · Earlier edits unavailable</p>}
+        <p>{m.alertType === "snapshot" ? "Market snapshot" : "Listing updates"} · {m.frequency}{!m.enabled && " · paused"}</p>
+        <p className="text-xs break-words mt-1">{criteria.join(" · ")}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="flex justify-end">
+      <div className="w-full sm:w-[85%] max-w-[760px] rounded-lg border bg-background p-3 space-y-1 text-sm">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Mail className="size-4" />{item.subject} · {stamp(item.at)}
+        </div>
+        <p className="font-medium break-words">{item.body}</p>
+        <p className="text-xs break-all">To {m.recipient}</p>
+        {m.sent && m.opens != null && <p className="text-xs text-muted-foreground">
+          Tracked opens {m.opens} · Clicks {m.clicks}
+        </p>}
+        {m.clicked && <p className="text-xs break-all">Listing links clicked · {m.clicked}</p>}
+        {m.hasBody ? <>
+          <button type="button" className="underline text-xs py-1" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+            {expanded ? "Hide email" : m.sent ? "View sent email" : "View attempted email"}
+          </button>
+          {expanded && (original.data ? original.data.type === "html" ?
+            <iframe title="Property email" sandbox="" referrerPolicy="no-referrer"
+              className="w-full h-[55vh] bg-white rounded border"
+              srcDoc={'<base target="_blank">' + original.data.body} />
+            : <p className="whitespace-pre-wrap">{original.data.body}</p>
+            : <p>{original.error ? "Email content unavailable." : "Loading email…"}</p>)}
+        </> : <p className="text-xs text-muted-foreground">Email content no longer retained.</p>}
+      </div>
+    </div>
+  );
+}
+
 function Message({ item }: { item: ThreadItem }) {
+  if (item.kind === "alert" || item.meta.logId) return <PropertyHistory item={item} />;
   const out = item.direction === "outbound";
   if (item.kind === "call" || item.kind === "appointment") {
     const Icon = KIND_ICON[item.kind];

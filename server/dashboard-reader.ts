@@ -237,7 +237,32 @@ async function run() {
     db.pragma("query_only=ON");
     if (!db.readonly || !db.pragma("query_only", { simple: true }))
       throw Error();
-    return view === "dashboard" ? intelligence(db) : crm(db, input);
+    if (view !== "dashboard") return crm(db, input);
+    // Aggregate reconciliation only. Never return log bodies, recipients or tracking URLs.
+    const installed = db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_alert_events'",
+      )
+      .get();
+    const inboxAlertCounts = installed
+      ? db
+          .prepare(
+            `
+      SELECT count(*) FILTER (WHERE a.action='imported') AS imported,
+        count(*) FILTER (WHERE a.action='One-time selection' AND e.status='sent') AS selections,
+        count(*) FILTER (WHERE a.action='Property alert' AND e.status='sent') AS alerts,
+        count(*) FILTER (WHERE e.status='sent' AND e.body IS NOT NULL) AS retained,
+        count(*) FILTER (WHERE e.status IN ('failed','not_sent')) AS unsuccessful,
+        (SELECT count(*) FROM saved_searches s WHERE s.contact_fub_id IS NOT NULL AND NOT EXISTS
+          (SELECT 1 FROM inbox_alert_events x WHERE x.search_id=s.id AND x.contact=s.contact_fub_id)) AS missingLinked,
+        (SELECT count(*) FROM email_log l WHERE l.kind='lead_alert' AND l.is_copy=0 AND l.status='sent'
+          AND NOT EXISTS (SELECT 1 FROM inbox_alert_events x WHERE x.log_id=l.id OR x.provider_id=l.provider_id)) AS unmatchedSent
+      FROM inbox_alert_events a LEFT JOIN email_log e ON e.id=a.log_id
+    `,
+          )
+          .get()
+      : null;
+    return { ...intelligence(db), inboxAlertCounts };
   } finally {
     db.close();
   }
