@@ -199,7 +199,7 @@ test("draft preview pages active matches, shows the manual email window and neve
 
 test("one-time email contains only reviewed active properties and never changes saved searches", async () => {
   const { createNativeContact } = await import("../server/contacts");
-  const { sendSelectedHomes } = await import("../server/selected-homes");
+  const { sendSelectedHomes, previewSelectedHomes } = await import("../server/selected-homes");
   const { setSubscribed } = await import("../server/email-prefs");
   const recipient = "selected@example.test";
   const contact = createNativeContact({name:"Test Client", email:recipient, stage:"Lead"}).fubId;
@@ -216,7 +216,20 @@ test("one-time email contains only reviewed active properties and never changes 
   assert.equal((await sendSelectedHomes(contact, {...input,recipient:"changed@example.test"})).status,409);
   assert.equal((await sendSelectedHomes(contact, {...input,homes:[homes[0],{...homes[1],listPrice:100}]})).status,409);
   assert.equal(emails.length,0);
-  assert.equal((await sendSelectedHomes(contact,input)).status,200);
+  assert.equal((await sendSelectedHomes(contact,input)).status,409);
+  const custom = {...input, message:"Hi Sam,\n\nI liked these <homes> & views.\n<script>test</script>"};
+  const preview = previewSelectedHomes(contact, custom);
+  assert.ok(preview.html && preview.previewId);
+  assert.match(preview.html,/Hi Sam,<br><br>I liked these &lt;homes&gt; &amp; views/);
+  assert.doesNotMatch(preview.html,/<script>|I picked these properties/);
+  assert.equal(previewSelectedHomes(contact,{...custom,message:"a".repeat(3001)}).status,400);
+  assert.equal((await sendSelectedHomes(contact,{...input,previewId:preview.previewId})).status,409);
+  assert.equal((await sendSelectedHomes(contact,{...custom,homes:[homes[0]],previewId:preview.previewId})).status,409);
+  assert.equal(emails.length,0);
+  assert.deepEqual(saved(),before);
+  assert.equal((await sendSelectedHomes(contact,{...custom,previewId:preview.previewId})).status,200);
+  assert.equal(emails[0].subject,preview.subject);
+  assert.equal(emails[0].html,preview.html);
   assert.equal(emails.length,1);
   assert.equal(emails[0].to,recipient);
   assert.match(emails[0].html,/PICK1 Test Street/);
@@ -225,7 +238,11 @@ test("one-time email contains only reviewed active properties and never changes 
   setSubscribed(recipient,"property_alerts",false,"test");
   assert.equal((await sendSelectedHomes(contact,input)).status,409);
   const alternate = {...input,override:true,recipient:"alternate@example.test",requestId:crypto.randomUUID()};
-  assert.equal((await sendSelectedHomes(contact,alternate)).status,200);
+  const standard = previewSelectedHomes(contact,alternate);
+  assert.ok(standard.html);
+  assert.match(standard.html,/I picked these properties/);
+  assert.equal((await sendSelectedHomes(contact,{...alternate,previewId:standard.previewId})).status,200);
+  assert.equal(emails[1].html,standard.html);
   assert.equal(emails[1].to,alternate.recipient);
   sqlite.exec("UPDATE mls_listings SET status='Removed' WHERE id='PICK2'");
   assert.equal((await sendSelectedHomes(contact,alternate)).status,409);

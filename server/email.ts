@@ -1084,7 +1084,7 @@ export function buildCommunityReportEmailHtml(d: {
 export function buildSelectedHomesHtml(name: string, homes: Array<{
   id: string; fullAddress: string; mlsNumber: string; listPrice: number;
   beds: number | null; baths: number | null; heroImage: string | null; city: string;
-}>, origin: string, prefs: PrefsLinks) {
+}>, origin: string, prefs: PrefsLinks, message = "") {
   const cards = homes.map(h => {
     const href = origin + "/mls/" + encodeURIComponent(h.id);
     const image = h.heroImage && (/^https?:\/\//i.test(h.heroImage) ? h.heroImage :
@@ -1100,7 +1100,9 @@ export function buildSelectedHomesHtml(name: string, homes: Array<{
   }).join("");
   return bookingShell({
     origin, eyebrow: "PERSONAL SELECTION", heading: "Selected for you",
-    intro: `Hi ${escapeAttr(name.split(" ")[0])}, I picked ${homes.length === 1 ? "this property" : "these properties"} for you. Reply if you'd like to arrange a showing or have any questions.`,
+    intro: message.trim()
+      ? `<span style="overflow-wrap:anywhere">${escapeAttr(message.trim()).replace(/\r\n?|\n/g, "<br>")}</span>`
+      : `Hi ${escapeAttr(name.split(" ")[0])}, I picked ${homes.length === 1 ? "this property" : "these properties"} for you. Reply if you'd like to arrange a showing or have any questions.`,
     accent: BRAND.forest,
     body: cards + `<tr><td style="padding:0 36px 18px">${prefsFooter("This is a one-time selection from Spencer Rivers.", "property alerts", prefs)}</td></tr>`,
   });
