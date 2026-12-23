@@ -164,7 +164,7 @@ export async function processAlert(
     subject,
     html,
     replyTo: process.env.RESEND_FROM_EMAIL,
-    track: { kind: "lead_alert" },
+    track: { kind: "lead_alert", contactFubId: alert.contactFubId ?? null },
     headers: listUnsubscribeHeaders(recipient, "property_alerts"),
   });
 
