@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { intelligence } from "../server/intelligence-data";
+import { intelligence, market } from "../server/intelligence-data";
 const dir = mkdtempSync(join(tmpdir(), "lhc-insights-"));
 process.env.DB_PATH = join(dir, "test.db");
 const { sqlite } = await import("../server/storage");
@@ -150,5 +150,48 @@ test("MLS property type takes priority over a residential-looking subtype across
     assert.deepEqual(report.series, [{ ...counts, day: today }]);
     assert.deepEqual(report.recent.map(x => x.mls), ["Residential"]);
     assert.deepEqual(report.newest.map(x => x.mls), ["Residential"]);
+  })();
+});
+
+test("Calgary district and community filters scope supply, sales and recent activity together", () => {
+  sqlite.transaction(() => {
+    sqlite.exec("DELETE FROM mls_history; DELETE FROM mls_listings");
+    const today = market(sqlite).today;
+    const active = sqlite.prepare(`INSERT INTO mls_listings
+      (id,mls_number,full_address,list_price,previous_price,price_changed_at,city,status,property_type,
+       property_sub_type,district,subdivision,list_date,synced_at,created_at)
+      VALUES (?, ?, 'Fixture', 100000, 120000, ?, 'Calgary','Active','Residential',?,?,?,?,?,?)`);
+    const sold = sqlite.prepare(`INSERT INTO mls_history
+      (id,city,status,property_type,property_sub_type,district,subdivision,close_price,close_date,synced_at)
+      VALUES (?, 'Calgary','S','Residential',?,?,?,100000,?,?)`);
+    const cc = "CAL Zone CC";
+    for (const [id, zone, name, type] of [
+      ["a", cc, "Beltline", "Apartment"],
+      ["b", cc, "Hillhurst", "Detached"],
+      ["c", "CAL Zone N", "Carrington", "Row/Townhouse"],
+      ["d", cc, "Beltline", "Apartment"],
+    ]) {
+      active.run(id,id,new Date().toISOString(),type,zone,name,today,today,today);
+      if (id !== "d") sold.run(id,type,zone,name,today,today);
+    }
+    sold.run("e", "Semi Detached", cc, "Sold only", today, today);
+    const district = market(sqlite, cc);
+    assert.equal(district.inventory.n, 3);
+    assert.equal(district.sales30.n, 3);
+    assert.equal(district.sales30.semi_detached, 1);
+    assert.equal(district.series[0].n, 3);
+    assert.ok(district.areas.some(a => a.community === "Sold only"));
+    const local = market(sqlite, cc, "Beltline");
+    assert.equal(local.inventory.apartment, 2);
+    assert.equal(local.sales30.apartment, 1);
+    assert.equal(local.series[0].n, 1);
+    assert.equal(local.recent.length, 1);
+    assert.equal(local.cuts.length, 2);
+    assert.equal(local.newest.length, 2);
+    assert.equal(market(sqlite, "", "Sold only").inventory.n, 0);
+    assert.equal(market(sqlite, "", "Sold only").sales30.n, 1);
+    assert.equal(market(sqlite, cc, "Carrington").inventory.n, 0);
+    assert.equal(market(sqlite, "", "' OR 1=1 --").sales30.n, 0);
+    assert.equal(intelligence(sqlite).inventory.n, 4);
   })();
 });
