@@ -29,18 +29,56 @@ type Entry = {
   kind: string;
   direction: string;
 };
-export function intelligence(db: Database.Database) {
+const fields =
+  "mls_number mls,full_address address,city,subdivision area,list_price price,previous_price was,beds,baths,property_sub_type type,list_date listed,price_changed_at changed";
+
+function reader(db: Database.Database) {
   const all = <T>(sql: string, ...args: unknown[]): T[] => {
     const s = db.prepare(sql);
     if (!s.readonly) throw Error();
     return s.all(...args) as T[];
   };
   const one = <T>(sql: string, ...args: unknown[]) => all<T>(sql, ...args)[0];
-  const now = new Date(),
-    today = now.toLocaleDateString("en-CA", { timeZone: "America/Edmonton" });
+  return { all, one };
+}
+
+export function market(
+  db: Database.Database,
+  district = "",
+  community = "",
+  now = new Date(),
+) {
+  const { all, one } = reader(db);
+  const today = now.toLocaleDateString("en-CA", {
+    timeZone: "America/Edmonton",
+  });
   const ago = (n: number) =>
     new Date(Date.parse(today) - 86400000 * n).toISOString().slice(0, 10);
-  const base = "from mls_listings where status='Active' and city='Calgary'";
+  const args: string[] = [];
+  let scope = "";
+  if (district) {
+    scope += " AND trim(district) = ? COLLATE NOCASE";
+    args.push(district);
+  }
+  if (community) {
+    scope += " AND trim(subdivision) = ? COLLATE NOCASE";
+    args.push(community);
+  }
+  const base =
+    "from mls_listings where status='Active' and city='Calgary'" + scope;
+  // Include communities with recent sales even when no active listings remain.
+  const areas = all<{ district: string; community: string }>(
+    `
+    SELECT trim(coalesce(district,'')) COLLATE NOCASE AS district,
+           trim(coalesce(subdivision,'')) COLLATE NOCASE AS community
+    FROM mls_listings WHERE city='Calgary' AND status='Active'
+    UNION
+    SELECT trim(coalesce(district,'')), trim(coalesce(subdivision,''))
+    FROM mls_history WHERE city='Calgary' AND status='S' AND close_date BETWEEN ? AND ?
+    ORDER BY district, community`,
+    ago(29),
+    today,
+  );
   // A non-residential record can share a subtype with a home.
   const category = `CASE lower(trim(property_type))
     WHEN 'residential' THEN ${CLASS_SQL}
@@ -53,9 +91,6 @@ export function intelligence(db: Database.Database) {
   END`;
   const homes = "cls IN ('apartment','row','semi_detached','detached')";
   const residential = `lower(trim(property_type))='residential' AND (${CLASS_SQL}) IS NOT NULL`;
-  const fields =
-    "mls_number mls,full_address address,city,subdivision area,list_price price,previous_price was,beds,baths,property_sub_type type,list_date listed,price_changed_at changed";
-
   // Use the same mutually exclusive classes for active supply and both sales windows.
   type Counts = Record<
     | "n"
@@ -90,17 +125,19 @@ export function intelligence(db: Database.Database) {
       FROM (SELECT list_date, synced_at, ${category} AS cls ${base})`,
     ago(6),
     today,
+    ...args,
   );
   const series = all<Counts & { day: string }>(
     `SELECT day, ${counts}
       FROM (
         SELECT close_date AS day, ${category} AS cls
         FROM mls_history
-        WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
+        WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ? ${scope}
       )
       GROUP BY day ORDER BY day`,
     ago(27),
     today,
+    ...args,
   );
   const sold = one<{ updated: string }>(
     "select max(synced_at) updated from mls_history where city='Calgary' and status='S'",
@@ -112,6 +149,7 @@ export function intelligence(db: Database.Database) {
       base +
       ` and ${residential}` +
       " and previous_price>list_price and list_price>0 and price_changed_at>=? order by price_changed_at desc limit 50",
+    ...args,
     new Date(+now - 7 * 86400000).toISOString(),
   );
   const newest = all<Listing>(
@@ -121,9 +159,41 @@ export function intelligence(db: Database.Database) {
       base +
       ` and ${residential}` +
       " and list_date between ? and ? order by list_date desc,mls_number desc limit 50",
+    ...args,
     ago(6),
     today,
   );
+  const recent = all<Listing & { closed: string; sale: number }>(
+    `select id mls,full_address address,city,subdivision area,list_price price,close_price sale,close_date closed,beds,baths,property_sub_type type,list_date listed,null was,status_changed_at changed from mls_history where status='S' and city='Calgary' and ${residential} and close_price>0 and close_date between ? and ? ${scope} order by close_date desc,id desc limit 50`,
+    ago(27),
+    today,
+    ...args,
+  );
+  const sales30 = one<Counts>(
+    `SELECT ${counts} FROM (
+      SELECT ${category} AS cls FROM mls_history
+      WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ? ${scope}
+    )`,
+    ago(29),
+    today,
+    ...args,
+  );
+  return {
+    today,
+    areas,
+    recent,
+    sales30,
+    inventory,
+    series,
+    sold,
+    cuts,
+    newest,
+  };
+}
+
+export function intelligence(db: Database.Database) {
+  const { all, one } = reader(db);
+  const now = new Date();
   const searches = all<Search>(
     "select s.id,c.fub_id contact,coalesce(c.name,u.name,s.name) name,s.filters from saved_searches s left join account_users u on u.id=s.account_user_id left join crm_contacts c on c.fub_id=s.contact_fub_id order by s.id",
   ).map((s) => {
@@ -209,29 +279,9 @@ select c.id,c.fub_id contact,c.name,c.stage,a.occurred_at atime,a.direction,a.ki
     "select name,source,status,created_at from leads where created_at>=? order by created_at desc",
     new Date(+now - 7 * 86400000).toISOString(),
   );
-  const recent = all<Listing & { closed: string; sale: number }>(
-    `select id mls,full_address address,city,subdivision area,list_price price,close_price sale,close_date closed,beds,baths,property_sub_type type,list_date listed,null was,status_changed_at changed from mls_history where status='S' and city='Calgary' and ${residential} and close_price>0 and close_date between ? and ? order by close_date desc,id desc limit 50`,
-    ago(27),
-    today,
-  );
-  const sales30 = one<Counts>(
-    `SELECT ${counts} FROM (
-      SELECT ${category} AS cls FROM mls_history
-      WHERE city = 'Calgary' AND status = 'S' AND close_date BETWEEN ? AND ?
-    )`,
-    ago(29),
-    today,
-  );
   return {
     now: now.toISOString(),
-    today,
-    recent,
-    sales30,
-    inventory,
-    series,
-    sold,
-    cuts,
-    newest,
+    ...market(db, "", "", now),
     searches,
     deals,
     tasks,

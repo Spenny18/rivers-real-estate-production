@@ -1,6 +1,6 @@
 import type { Express, RequestHandler } from "express";
 import type Database from "better-sqlite3";
-import { intelligence } from "./intelligence-data";
+import { intelligence, market } from "./intelligence-data";
 import { RetsClient } from "./rets-client";
 
 export function registerIntelligence(
@@ -28,6 +28,29 @@ export function registerIntelligence(
         res.json(intelligence(db));
       } catch {
         res.status(503).json({ message: "Unable to read intelligence data." });
+      }
+    },
+  );
+  app.get(
+    root + "/market",
+    auth,
+    privateResponse,
+    limit({ windowMs: 60000, max: 60, key: "intelligence-market" }),
+    (req, res) => {
+      const { district = "", community = "" } = req.query;
+      if (
+        typeof district !== "string" ||
+        typeof community !== "string" ||
+        district.length > 150 ||
+        community.length > 150
+      ) {
+        res.status(400).json({ message: "Invalid market area." });
+        return;
+      }
+      try {
+        res.json(market(db, district.trim(), community.trim()));
+      } catch {
+        res.status(503).json({ message: "Unable to read market data." });
       }
     },
   );

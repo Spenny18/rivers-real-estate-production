@@ -26,7 +26,7 @@ import {
   TaskActions,
   type ActionTarget,
 } from "@/components/intelligence-actions";
-import type { intelligence } from "../../../server/intelligence-data";
+import type { intelligence, market } from "../../../server/intelligence-data";
 type Report = ReturnType<typeof intelligence>;
 type Person = Report["queue"][number];
 type Property = Report["newest"][number];
@@ -49,6 +49,18 @@ const additionalTypes = [
   ["unclassified", "Unclassified"],
 ] as const;
 type SaleType = (typeof saleTypes)[number][0];
+
+const districtNames: Record<string, string> = {
+  "CAL Zone CC": "City Centre",
+  "CAL Zone N": "North",
+  "CAL Zone NE": "North East",
+  "CAL Zone NW": "North West",
+  "CAL Zone S": "South",
+  "CAL Zone SE": "South East",
+  "CAL Zone E": "East",
+  "CAL Zone W": "West",
+};
+const districtName = (code: string) => districtNames[code] ?? code;
 
 const tabs = [
   "Morning briefing",
@@ -186,6 +198,29 @@ export default function Intelligence() {
     staleTime: 60000,
     gcTime: 0,
   });
+  const [district, setDistrict] = useState("");
+  const [community, setCommunity] = useState("");
+  const filtered = tab === 3 && Boolean(district || community);
+  const area = filtered ? community || districtName(district) : "Calgary";
+  const local = useQuery<ReturnType<typeof market>>({
+    queryKey: [url + "/market?" + new URLSearchParams({ district, community })],
+    enabled: filtered,
+    staleTime: 60000,
+    retry: false,
+  });
+  const areas = d?.areas ?? [];
+  const districts = Array.from(
+    new Set(areas.map((a) => a.district).filter(Boolean)),
+  ).sort((a, b) => districtName(a).localeCompare(districtName(b)));
+  const communities = Array.from(
+    new Set(
+      areas
+        .filter((a) => !district || a.district === district)
+        .map((a) => a.community)
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+  const busy = isFetching || local.isFetching;
   const change = (i: number) => {
     setTab(i);
     document.querySelector("main")?.scrollTo(0, 0);
@@ -400,7 +435,7 @@ export default function Intelligence() {
     );
     const chart = (
       <Panel
-        title="Calgary residential sales"
+        title={area + " residential sales"}
         sub={`${selected === "n" ? "Closed sales" : active?.[1] + " sales"} by day · 28 days including today`}
         action={!tab && jump(3, "Market")}
       >
@@ -658,7 +693,7 @@ export default function Intelligence() {
           <div className="space-y-5">
             {chart}
             <Panel
-              title="Recent Calgary residential sales"
+              title={"Recent residential sales · " + area}
               sub="Latest 50 closings within 28 days. Verify comparability before using a sale."
             >
               {r.recent.map((x) => (
@@ -680,7 +715,7 @@ export default function Intelligence() {
           <div className="space-y-5">
             {direct}
             <Panel
-              title="Calgary residential inventory"
+              title={area + " residential inventory"}
               sub="Months of supply equals active listings divided by closed sales in the last 30 calendar days, including today."
             >
               {inventoryTable(saleTypes, "Calgary residential inventory")}
@@ -700,13 +735,13 @@ export default function Intelligence() {
             </Panel>
             <Panel
               title="Price reductions"
-              sub="Latest 50 Calgary home price reductions in 7 days."
+              sub="Latest 50 home price reductions in 7 days."
             >
               {properties(r.cuts, true)}
             </Panel>
             <Panel
               title="New inventory"
-              sub="Latest 50 active Calgary homes in 7 days."
+              sub="Latest 50 active homes in 7 days."
             >
               {properties(r.newest)}
             </Panel>
@@ -790,13 +825,13 @@ export default function Intelligence() {
             <Button onClick={() => setTarget({})}>Contact actions</Button>
             <Button
               variant="outline"
-              disabled={isFetching}
-              onClick={() => refetch()}
+              disabled={busy}
+              onClick={() => {
+                void refetch();
+                if (filtered) void local.refetch();
+              }}
             >
-              <RefreshCw
-                className={isFetching ? "animate-spin" : ""}
-                size={15}
-              />{" "}
+              <RefreshCw className={busy ? "animate-spin" : ""} size={15} />{" "}
               Refresh
             </Button>
           </div>
@@ -830,7 +865,62 @@ export default function Intelligence() {
               CRM read {date(d.now, true)} · Latest active MLS sync{" "}
               {date(d.inventory.updated, true)} · Calgary time · CAD
             </p>
-            {content(d)}
+            {tab === 3 && (
+              <div className="flex flex-wrap items-end gap-4 mb-5">
+                <label className="grid gap-1 text-sm font-medium flex-1 min-w-48">
+                  District
+                  <select
+                    className="rounded-md border bg-background px-3 h-10"
+                    value={district}
+                    onChange={(e) => {
+                      setDistrict(e.target.value);
+                      setCommunity("");
+                    }}
+                  >
+                    <option value="">All Calgary districts</option>
+                    {districts.map((code) => (
+                      <option key={code} value={code}>
+                        {districtName(code)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium flex-1 min-w-48">
+                  Community
+                  <select
+                    className="rounded-md border bg-background px-3 h-10 min-w-0"
+                    value={community}
+                    onChange={(e) => setCommunity(e.target.value)}
+                  >
+                    <option value="">All communities</option>
+                    {communities.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                </label>
+                <Button
+                  variant="outline"
+                  disabled={!filtered}
+                  onClick={() => {
+                    setDistrict("");
+                    setCommunity("");
+                  }}
+                >
+                  Reset area
+                </Button>
+              </div>
+            )}
+            {!filtered ? (
+              content(d)
+            ) : local.error ? (
+              <p role="alert">
+                Unable to load this area. Refresh or reset the filters.
+              </p>
+            ) : local.data ? (
+              content({ ...d, ...local.data })
+            ) : (
+              <p role="status">Reading MLS data for {area}…</p>
+            )}
           </>
         ) : (
           isFetching && "Reading CRM and MLS data…"
