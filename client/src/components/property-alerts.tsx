@@ -370,13 +370,26 @@ export function ContactPropertyAlerts({
   const [homes, setHomes] = useState<SelectedHome[]>([]);
   const [review, setReview] = useState<{recipient: string; requestId: string} | null>(null);
   const recipient = draft.emailRecipient.trim() || data?.contactEmail || "";
+  const [message, setMessage] = useState("");
+  const selectionUrl = `/api/admin/crm/contacts/${encodeURIComponent(fubId)}/selected-homes`;
+  function selectionBody() {
+    if (!review || !homes.length) throw Error("Review the selection first.");
+    return {
+      ...review, message, override: !!draft.emailRecipient.trim(),
+      homes: homes.map(({id, listPrice, fullAddress, mlsNumber}) => ({id, listPrice, fullAddress, mlsNumber})),
+    };
+  }
+  const emailPreview = useMutation({
+    retry: false, gcTime: 0,
+    mutationFn: async (): Promise<{subject: string; html: string; previewId: string}> =>
+      (await apiRequest("POST", selectionUrl + "/preview", selectionBody())).json(),
+  });
   const sendOnce = useMutation({
     retry: false,
     mutationFn: async () => {
-      if (!review || !homes.length) throw Error("Review the selection first.");
-      await apiRequest("POST", `/api/admin/crm/contacts/${encodeURIComponent(fubId)}/selected-homes`, {
-        ...review, override: !!draft.emailRecipient.trim(),
-        homes: homes.map(({id, listPrice, fullAddress, mlsNumber}) => ({id, listPrice, fullAddress, mlsNumber})),
+      if (!emailPreview.data) throw Error("Preview the email first.");
+      await apiRequest("POST", selectionUrl, {
+        ...selectionBody(), previewId: emailPreview.data.previewId,
       });
     },
     onSuccess: () => {
@@ -401,7 +414,7 @@ export function ContactPropertyAlerts({
     setEditing(null);
     setFromSuggestion(!!s);
     setDraft(s ? { ...blankDraft(), name: s.name, filters: { ...EMPTY_ALERT_FILTERS, ...s.filters } } : blankDraft());
-    setHomes([]); setReview(null); sendOnce.reset();
+    setHomes([]); setReview(null); sendOnce.reset(); setMessage(""); emailPreview.reset();
     setPreviewing(false);
     setOpen(true);
   }
@@ -415,7 +428,7 @@ export function ContactPropertyAlerts({
       emailRecipient: a.emailRecipient ?? "",
       filters: { ...EMPTY_ALERT_FILTERS, ...a.filters },
     });
-    setHomes([]); setReview(null); sendOnce.reset();
+    setHomes([]); setReview(null); sendOnce.reset(); setMessage(""); emailPreview.reset();
     setPreviewing(false);
     setOpen(true);
   }
@@ -610,23 +623,36 @@ export function ContactPropertyAlerts({
         </div>
       )}
 
-      <Dialog open={open} onOpenChange={v => { if (!sendOnce.isPending) setOpen(v); }}>
-        <DialogContent className="max-w-lg flex flex-col max-h-[92dvh]">
+      <Dialog open={open} onOpenChange={v => { if (!sendOnce.isPending && !emailPreview.isPending) setOpen(v); }}>
+        <DialogContent className={`flex flex-col max-h-[92dvh] ${review && emailPreview.data ? "max-w-3xl" : "max-w-lg"}`}>
           <DialogHeader>
             <DialogTitle className="font-serif text-2xl" style={{ letterSpacing: "-0.01em" }}>
-              {review ? "Review one-time email" : previewing ? "Preview results" : editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
+              {review ? emailPreview.data ? "Email preview" : "Review one-time email" : previewing ? "Preview results" : editing ? "Edit property alert" : `New property alert${contactName ? ` for ${contactName}` : ""}`}
             </DialogTitle>
           </DialogHeader>
           {previewing && <div hidden={!!review} className="min-h-0 overflow-y-auto">
             <DraftResults draft={draft} homes={homes} toggle={toggleHome} />
           </div>}
-          {review && <div className="space-y-3 overflow-y-auto text-sm">
+          {review && <div key={emailPreview.data ? "preview" : "compose"} className="space-y-3 overflow-y-auto text-sm">
             <p className="break-all">To <strong>{review.recipient}</strong>{draft.emailRecipient.trim() && " (alternate address)"}</p>
+            {emailPreview.data ? <>
+              <p>Subject <strong>{emailPreview.data.subject}</strong></p>
+              <iframe sandbox="" referrerPolicy="no-referrer" title="One-time property email preview"
+                className="block w-full h-[55dvh] border rounded-md bg-white"
+                srcDoc={emailPreview.data.html.replace("<head>", '<head><base target="_blank">')} />
+            </> : <>
+            <label className="block font-medium" htmlFor="selected-home-message">Personal message (optional)</label>
+            <textarea id="selected-home-message" className="w-full min-h-32 rounded-md border bg-background p-3"
+              value={message} onChange={e => setMessage(e.target.value)} maxLength={3000} disabled={emailPreview.isPending}
+              placeholder="Hi, I thought you might like these homes…" />
+            <p className="text-xs text-muted-foreground">Include your greeting. Leave blank for the standard introduction. · {message.length.toLocaleString()} / 3,000</p>
+            {emailPreview.error && <p role="alert" className="text-destructive">{apiErrorMessage(emailPreview.error)}</p>}
             <p>One email with {homes.length === 1 ? "only this property" : "only these " + homes.length + " properties"}. No alert will be created or changed.</p>
             {homes.map(h => <div key={h.id} className="border-t pt-2">
               <strong>{h.fullAddress}</strong> · {h.city}
               <p>{formatPrice(h.listPrice)} · MLS {h.mlsNumber}</p>
             </div>)}
+            </>}
             {sendOnce.error && <p role="alert" className="text-destructive">{apiErrorMessage(sendOnce.error)}</p>}
           </div>}
           <div hidden={previewing} className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
@@ -723,10 +749,17 @@ export function ContactPropertyAlerts({
             <AlertFilterFields value={draft.filters} onChange={(filters) => setDraft({ ...draft, filters })} />
           </div>
           {review ? <DialogFooter className="gap-y-2">
-            <Button type="button" variant="outline" disabled={sendOnce.isPending} onClick={()=>{setReview(null);sendOnce.reset()}}>Back to selection</Button>
-            <Button type="button" disabled={sendOnce.isPending} onClick={()=>sendOnce.mutate()} data-testid="send-selected-once">
-              {sendOnce.isPending ? "Sending…" : "Send once"}
-            </Button>
+            {emailPreview.data ? <>
+              <Button type="button" variant="outline" disabled={sendOnce.isPending} onClick={()=>{emailPreview.reset();sendOnce.reset()}}>Edit message</Button>
+              <Button type="button" disabled={sendOnce.isPending} onClick={()=>sendOnce.mutate()} data-testid="send-selected-once">
+                {sendOnce.isPending ? "Sending…" : "Send once"}
+              </Button>
+            </> : <>
+              <Button type="button" variant="outline" disabled={emailPreview.isPending} onClick={()=>{setReview(null);emailPreview.reset()}}>Back to selection</Button>
+              <Button type="button" disabled={emailPreview.isPending} onClick={()=>emailPreview.mutate()} data-testid="preview-selected-email">
+                {emailPreview.isPending ? "Preparing…" : "Preview email"}
+              </Button>
+            </>}
           </DialogFooter> : previewing && homes.length > 0 ? <div className="space-y-2 border-t pt-3">
             <p className="text-sm" aria-live="polite">{homes.length} selected · One-time email</p>
             {!data?.contactEmail && <label className="block text-sm">Send to

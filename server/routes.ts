@@ -1596,6 +1596,19 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/admin/crm/contacts/:fubId/selected-homes/preview", requireAuth,
+    rateLimit({ windowMs: 60000, max: 40, key: "selected-homes-preview" }),
+    async (req, res) => {
+      res.set("Cache-Control", "private, no-store");
+      try {
+        const { previewSelectedHomes } = await import("./selected-homes");
+        const result = previewSelectedHomes(String(req.params.fubId), req.body);
+        res.status(result.status).json(result);
+      } catch {
+        res.status(500).json({ message: "Unable to preview the email." });
+      }
+    });
+
   app.post("/api/admin/crm/contacts/:fubId/selected-homes", requireAuth,
     rateLimit({ windowMs: 60000, max: 10, key: "selected-homes" }),
     async (req, res) => {

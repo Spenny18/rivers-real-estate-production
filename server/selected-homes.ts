@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { storage } from "./storage";
 import { alertRecipient } from "./contact-alerts";
@@ -14,6 +15,8 @@ const selection = z
     recipient: z.string().trim().email().max(254),
     override: z.boolean(),
     requestId: z.string().uuid(),
+    message: z.string().max(3000).optional().default(""),
+    previewId: z.string().optional(),
     homes: z
       .array(
         z
@@ -30,7 +33,20 @@ const selection = z
   })
   .strict();
 
-export async function sendSelectedHomes(contactId: string, body: unknown) {
+function prepareSelection(
+  contactId: string,
+  body: unknown,
+):
+  | { status: number; message: string }
+  | {
+      status: 200;
+      subject: string;
+      html: string;
+      previewId: string;
+      recipient: string;
+      requestId: string;
+      reviewed?: string;
+    } {
   const parsed = selection.safeParse(body);
   if (!parsed.success)
     return {
@@ -75,22 +91,59 @@ export async function sendSelectedHomes(contactId: string, body: unknown) {
       };
     listings.push(row);
   }
+  const subject =
+    listings.length === 1
+      ? "A property I picked for you"
+      : listings.length + " properties I picked for you";
+  const html = buildSelectedHomesHtml(
+    to.name,
+    listings,
+    publicOrigin(),
+    footerLinks(recipient, "property_alerts"),
+    parsed.data.message,
+  );
+  const previewId = createHash("sha256")
+    .update(JSON.stringify([contactId, requestId, recipient, subject, html]))
+    .digest("hex");
+  return {
+    status: 200 as const,
+    subject,
+    html,
+    previewId,
+    recipient,
+    requestId,
+    reviewed: parsed.data.previewId,
+  };
+}
+
+export function previewSelectedHomes(contactId: string, body: unknown) {
+  const email = prepareSelection(contactId, body);
+  if (!("html" in email)) return email;
+  return {
+    status: 200,
+    subject: email.subject,
+    html: email.html,
+    previewId: email.previewId,
+  };
+}
+
+export async function sendSelectedHomes(contactId: string, body: unknown) {
+  const email = prepareSelection(contactId, body);
+  if (!("html" in email)) return email;
+  if (!email.reviewed || email.reviewed !== email.previewId)
+    return {
+      status: 409,
+      message: "The email has changed. Preview it again before sending.",
+    };
+  const { recipient, requestId, subject, html } = email;
   const result = await sendEmail({
     kind: "lead_alert",
     contactFubId: contactId,
     to: recipient,
     cc: "",
     idempotencyKey: "selected-homes-" + requestId,
-    subject:
-      listings.length === 1
-        ? "A property I picked for you"
-        : listings.length + " properties I picked for you",
-    html: buildSelectedHomesHtml(
-      to.name,
-      listings,
-      publicOrigin(),
-      footerLinks(recipient, "property_alerts"),
-    ),
+    subject,
+    html,
     replyTo: process.env.RESEND_FROM_EMAIL,
     headers: listUnsubscribeHeaders(recipient, "property_alerts"),
   });
