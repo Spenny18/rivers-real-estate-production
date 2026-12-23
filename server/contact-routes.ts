@@ -114,6 +114,7 @@ export function registerContactRoutes(app: Express, deps: { requireAuth: Middlew
     res.json({
       alerts: listContactAlerts(fubId),
       hasEmail: !!contact.email?.trim(),
+      contactEmail: contact.email?.trim() || null,
       suggestion: suggestAlert(contact.email),
       sendingConfigured: !!process.env.RESEND_API_KEY,
     });

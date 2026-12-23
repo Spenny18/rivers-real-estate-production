@@ -11,6 +11,7 @@ import { createTrackedEmail, instrumentHtml } from "./tracking";
 import { logEmail } from "./email-log";
 
 export interface SendEmailInput {
+  idempotencyKey?: string;
   to: string;
   subject: string;
   html: string;
@@ -124,6 +125,7 @@ export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult>
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
+        ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : {}),
       },
       body: JSON.stringify(body),
     });
@@ -1076,5 +1078,30 @@ export function buildCommunityReportEmailHtml(d: {
       </td></tr>`
           : ""
       }`,
+  });
+}
+
+export function buildSelectedHomesHtml(name: string, homes: Array<{
+  id: string; fullAddress: string; mlsNumber: string; listPrice: number;
+  beds: number | null; baths: number | null; heroImage: string | null; city: string;
+}>, origin: string, prefs: PrefsLinks) {
+  const cards = homes.map(h => {
+    const href = origin + "/mls/" + encodeURIComponent(h.id);
+    const image = h.heroImage && (/^https?:\/\//i.test(h.heroImage) ? h.heroImage :
+      h.heroImage.startsWith("/") ? origin + h.heroImage : "");
+    const facts = [h.beds != null && h.beds + " beds", h.baths != null && h.baths + " baths",
+      "MLS " + escapeAttr(h.mlsNumber)].filter(Boolean).join(" · ");
+    return `<tr><td style="padding:18px 36px">
+      <a href="${href}" style="color:${BRAND.black};text-decoration:none">
+      ${image ? `<img src="${escapeAttr(image).replace(/"/g,"&quot;")}" width="528" alt="" style="width:100%;height:auto;display:block;margin-bottom:12px">` : ""}
+      <strong>$${h.listPrice.toLocaleString("en-CA")} · ${escapeAttr(h.fullAddress)}</strong><br>
+      ${escapeAttr(h.city)} · ${facts}<br><u>View listing</u></a>
+    </td></tr>`;
+  }).join("");
+  return bookingShell({
+    origin, eyebrow: "PERSONAL SELECTION", heading: "Selected for you",
+    intro: `Hi ${escapeAttr(name.split(" ")[0])}, I picked ${homes.length === 1 ? "this property" : "these properties"} for you. Reply if you'd like to arrange a showing or have any questions.`,
+    accent: BRAND.forest,
+    body: cards + `<tr><td style="padding:0 36px 18px">${prefsFooter("This is a one-time selection from Spencer Rivers.", "property alerts", prefs)}</td></tr>`,
   });
 }

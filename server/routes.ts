@@ -1596,6 +1596,18 @@ export async function registerRoutes(
     });
   });
 
+  app.post("/api/admin/crm/contacts/:fubId/selected-homes", requireAuth,
+    rateLimit({ windowMs: 60000, max: 10, key: "selected-homes" }),
+    async (req, res) => {
+      try {
+        const { sendSelectedHomes } = await import("./selected-homes");
+        const result = await sendSelectedHomes(String(req.params.fubId), req.body);
+        res.status(result.status).json({message: result.message});
+      } catch {
+        res.status(500).json({ message: "Check the email log before retrying." });
+      }
+    });
+
   app.post("/api/admin/property-alerts/preview", requireAuth,
     rateLimit({ windowMs: 60000, max: 40, key: "draft-alert-preview" }),
     async (req, res) => {
