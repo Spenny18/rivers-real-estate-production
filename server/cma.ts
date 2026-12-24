@@ -5,6 +5,7 @@ import {
   CLASS_LABEL,
   comparableBounds,
   median,
+  matchSummary,
   reportSelection,
   type ClassFilter,
   type Scope,
@@ -89,6 +90,24 @@ function addressKey(address: string) {
 }
 const day = (s: string) => Date.parse(s) / 86400000;
 const iso = (n: number) => new Date(n * 86400000).toISOString().slice(0, 10);
+
+/** Ordinary least squares of sold dollars per above-grade foot against size.
+ * Evaluate at the subject only after fitting the comparable sales. */
+export function fitSoldRates(points: ReadonlyArray<{ sqft: number; rate: number }>, size: number) {
+  if (points.length < 2) return null;
+  const sizes = points.map((p) => p.sqft);
+  const meanSize = sizes.reduce((sum, x) => sum + x, 0) / points.length;
+  const meanRate = points.reduce((sum, p) => sum + p.rate, 0) / points.length;
+  const variance = points.reduce((sum, p) => sum + (p.sqft - meanSize) ** 2, 0);
+  if (!variance) return null;
+  const slope = points.reduce((sum, p) => sum + (p.sqft - meanSize) * (p.rate - meanRate), 0) / variance;
+  const evaluate = (sqft: number) => ({ sqft, rate: meanRate + slope * (sqft - meanSize) });
+  const left = evaluate(Math.min(...sizes));
+  const right = evaluate(Math.max(...sizes));
+  const subject = evaluate(size);
+  const outside = size < left.sqft || size > right.sqft;
+  return { left, right, subject, outside };
+}
 
 export function generateCma(scope: Scope, cls: ClassFilter, subject: Subject, now = new Date()) {
   const { where, bindings } = reportSelection(scope, cls);
@@ -217,6 +236,11 @@ export function generateCma(scope: Scope, cls: ClassFilter, subject: Subject, no
     end,
     six,
     saleToList,
+    fit: fitSoldRates(comps, subject.sqft),
+    featureData:
+      scope.filters?.features?.length || scope.filters?.garageMin
+        ? matchSummary(scope, cls, 24).featureData
+        : null,
     minSize,
     maxSize,
     windows,

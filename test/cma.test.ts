@@ -7,7 +7,7 @@ import path from "node:path";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rivers-cma-"));
 process.env.DB_PATH = path.join(tmp, "cma.db");
 const { sqlite } = await import("../server/storage");
-const { generateCma, findSubjects } = await import("../server/cma");
+const { generateCma, findSubjects, fitSoldRates } = await import("../server/cma");
 const now = new Date("2026-12-25T02:45:00Z");
 const subject = {
   address: "431 Patterson Boulevard Southwest",
@@ -89,5 +89,32 @@ test("a custom comparison band narrows the chart without changing the broader ma
   const result = generateCma(scope, "detached", { ...subject, sizeBand: [3000, 3500] }, now);
   assert.equal(result.windows[1].all.sold, 5);
   assert.equal(result.windows[1].similar.sold, 2);
-  assert.deepEqual(result.comps.map(c => c.id).sort(), ["A403", "A406"]);
+  assert.deepEqual(result.comps.map((c) => c.id).sort(), ["A403", "A406"]);
+});
+
+test("sold-only least squares is independent of the subject and price scenario", () => {
+  const sales = [
+    { sqft: 3677.25, rate: 1930000 / 3677.25 },
+    { sqft: 3282, rate: 2338000 / 3282 },
+    { sqft: 3258.43, rate: 1866000 / 3258.43 },
+  ];
+  const line = fitSoldRates(sales, 3438.49)!;
+  assert.equal(Math.round(line.subject.rate * 3438.49), 2043772);
+  assert.equal(line.outside, false);
+  const beyond = fitSoldRates(sales, 3900)!;
+  assert.deepEqual(beyond.left, line.left);
+  assert.deepEqual(beyond.right, line.right);
+  assert.equal(beyond.outside, true);
+  assert.equal(fitSoldRates([sales[0]], 3000), null);
+  assert.equal(fitSoldRates([sales[0], sales[0]], 3000), null);
+  assert.equal(
+    fitSoldRates(
+      [
+        { sqft: 1000, rate: 400 },
+        { sqft: 1400, rate: 400 },
+      ],
+      1200,
+    )?.subject.rate,
+    400,
+  );
 });
