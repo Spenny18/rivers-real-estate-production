@@ -403,9 +403,15 @@ export function CmaReport({ data: d }: { data: Cma }) {
         </p>
       )}
       <h3 className="text-lg font-semibold">
-        Best comparable sales · {d.six} to {d.end}
+        Best comparable sales · {d.oldestSale} to {d.end}
       </h3>
       <p className="text-muted-foreground">{[d.area, d.propertyType, ...d.filters].join(" · ")}</p>
+      {d.olderCount > 0 && (
+        <p>
+          Included {d.olderCount} {d.olderCount === 1 ? "sale" : "sales"} before {d.six} to supplement the last six
+          months.
+        </p>
+      )}
       {d.comps.length ? (
         <div className="overflow-auto">
           <div className="mb-2">
@@ -424,7 +430,8 @@ export function CmaReport({ data: d }: { data: Cma }) {
                 )}
                 {d.fit.outside &&
                   " The subject is outside the sold size range. The fitted price is an extrapolation."}
-                {d.comps.length < 5 && " Small sample. A single sale can shift this line substantially."}
+                {d.comps.length < 5 &&
+                  " Fewer than five qualifying homes in the available history. A single sale can shift this line substantially."}
               </>
             ) : (
               "The line requires sales at two or more different sizes."
@@ -466,13 +473,15 @@ export function CmaReport({ data: d }: { data: Cma }) {
         </div>
       ) : (
         <p>
-          No qualifying six-month sales with usable area. Broaden the report filters or include another sold home.
+          No qualifying sales in the available MLS history with usable area. Broaden the report filters or include
+          another sold home.
         </p>
       )}
       <p className="text-muted-foreground text-xs">
-        Up to eight distinct sales from {number(d.minSize)} to {number(d.maxSize)} sq. ft., ranked by area,
-        community, age, bedrooms and recency. Manually added sales take priority and may fall outside the size
-        band. Dotted guides show the subject. Review views, condition and lot differences before setting a price.
+        Up to six distinct sales from {number(d.minSize)} to {number(d.maxSize)} sq. ft., ranked by area,
+        community, age, bedrooms and recency. Older sales fill gaps in date order. Manually added sales take
+        priority and may fall outside the size band. Dotted guides show the subject. Review views, condition and
+        lot differences before setting a price.
       </p>
       <section className="cma-next space-y-4">
         {d.featureData && d.featureData.known < d.featureData.total && (

@@ -132,13 +132,12 @@ export function generateCma(scope: Scope, cls: ClassFilter, subject: Subject, no
     .all({ ...bindings, start, end, pending: iso(day(end) - 89) }) as Listing[];
 
   const key = (r: Listing) => (r.address ? addressKey(r.address) + "|" + (r.city ?? "").toLowerCase() : r.id);
-  const pool = records.filter(
-    (r) =>
-      r.id !== subject.id &&
-      (!r.address ||
-        addressKey(r.address) !== addressKey(subject.address) ||
-        (subject.city && r.city && subject.city.toLowerCase() !== r.city.toLowerCase())),
-  );
+  const isOtherHome = (r: Listing) =>
+    r.id !== subject.id &&
+    (!r.address ||
+      addressKey(r.address) !== addressKey(subject.address) ||
+      (subject.city && r.city && subject.city.toLowerCase() !== r.city.toLowerCase()));
+  const pool = records.filter(isOtherHome);
   const sales = pool.filter((r) => r.sale != null);
   const [minSize, maxSize] = subject.sizeBand ?? [Math.ceil(subject.sqft * 0.8), Math.floor(subject.sqft * 1.2)];
   const inBand = (r: Listing) => r.sqft != null && r.sqft >= minSize && r.sqft <= maxSize;
@@ -192,25 +191,45 @@ export function generateCma(scope: Scope, cls: ClassFilter, subject: Subject, no
       (day(end) - day(r.end)) / 30
     );
   }
-  const recent = sales.filter(
-    (r) => r.end >= six && r.sqft && r.sqft >= 100 && r.sqft <= 100000 && (inBand(r) || included.has(r.id)),
-  );
-  recent.sort(
-    (a, b) =>
-      Number(included.has(b.id)) - Number(included.has(a.id)) ||
-      distance(a) - distance(b) ||
-      b.end.localeCompare(a.end) ||
-      a.id.localeCompare(b.id),
-  );
+  // Prefer the closest six-month matches, then fill any gaps from the
+  // most recent earlier sales. The market statistics above keep fixed windows.
+  const limit = 6;
   const seen = new Set<string>();
-  const comps = recent
-    .filter((r) => {
-      if (seen.has(key(r))) return false;
+  const comps: (Listing & { sqft: number; sale: number; rate: number })[] = [];
+  const eligible = (r: Listing) =>
+    r.sqft && r.sqft >= 100 && r.sqft <= 100000 && (inBand(r) || included.has(r.id));
+  function take(rows: Listing[]) {
+    for (const r of rows) {
+      if (comps.length === limit) break;
+      if (!r.sale || !r.sqft || seen.has(key(r))) continue;
       seen.add(key(r));
-      return true;
-    })
-    .slice(0, 8)
-    .map((r) => ({ ...r, sqft: r.sqft!, sale: r.sale!, rate: r.sale! / r.sqft! }));
+      comps.push({ ...r, sqft: r.sqft, sale: r.sale, rate: r.sale / r.sqft });
+    }
+  }
+  const bestMatch = (a: Listing, b: Listing) =>
+    Number(included.has(b.id)) - Number(included.has(a.id)) ||
+    distance(a) - distance(b) ||
+    b.end.localeCompare(a.end) ||
+    a.id.localeCompare(b.id);
+  const newest = (a: Listing, b: Listing) => b.end.localeCompare(a.end) || bestMatch(a, b);
+  const candidates = sales.filter(eligible);
+  take(candidates.filter((r) => r.end >= six || included.has(r.id)).sort(bestMatch));
+  if (comps.length < limit) take(candidates.filter((r) => r.end < six).sort(newest));
+  if (comps.length < limit) {
+    const older = sqlite
+      .prepare(
+        `
+      SELECT ${fields}, close_date AS end, close_price AS sale
+      FROM mls_history WHERE ${where} AND status='S' AND close_price >= 25000
+        AND close_date >= '1900-01-01' AND close_date < @start
+        AND sqft BETWEEN @minSize AND @maxSize
+    `,
+      )
+      .all({ ...bindings, start, minSize, maxSize }) as Listing[];
+    take(older.filter(isOtherHome).filter(eligible).sort(newest));
+  }
+  const oldestSale = comps.reduce((date, row) => (row.end < date ? row.end : date), six);
+  const olderCount = comps.filter((r) => r.end < six).length;
   const rates = comps.map((r) => r.rate).sort((a, b) => a - b);
   const typical = median(rates.map((r) => r * subject.sqft));
   const ratios = comps
@@ -235,6 +254,8 @@ export function generateCma(scope: Scope, cls: ClassFilter, subject: Subject, no
     start,
     end,
     six,
+    oldestSale,
+    olderCount,
     saleToList,
     fit: fitSoldPrices(comps, subject.sqft),
     featureData:

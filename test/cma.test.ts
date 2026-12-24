@@ -54,12 +54,14 @@ test("CMA looks up historical subjects by address or MLS independently of compar
   assert.equal(findSubjects(subject.address)[0].id, "A431");
   assert.equal(findSubjects("a431")[0].sold, 2100000);
 });
-test("six-month CMA isolates comparable sales, excludes the subject, and calculates unit rates", () => {
+test("CMA extends the chart while preserving six-month statistics and excluding the subject", () => {
   const d = generateCma(scope, "detached", subject, now);
   assert.equal(d.end, "2026-12-24");
   assert.equal(d.six, "2026-06-25");
-  assert.deepEqual(d.comps.map((x) => x.id).sort(), ["A403", "A406", "A407"]);
-  assert.equal(d.estimate, Math.round(600 * subject.sqft));
+  assert.deepEqual(d.comps.map((x) => x.id).sort(), ["A403", "A405", "A406", "A407"]);
+  assert.equal(d.estimate, Math.round(((2040000 + 2300000) / 6800) * subject.sqft));
+  assert.equal(d.oldestSale, "2026-06-24");
+  assert.equal(d.olderCount, 1);
   assert.equal(d.months.length, 24);
   assert.equal(
     d.months.reduce((n, m) => n + m.count, 0),
@@ -70,7 +72,10 @@ test("six-month CMA isolates comparable sales, excludes the subject, and calcula
 });
 test("CMA honours manual choices, withholds a thin estimate, and never adds expired listings to the graph", () => {
   const d = generateCma(
-    { ...scope, filters: { ...scope.filters, excludeIds: ["A403", "A406"], includeIds: ["A401", "A427"] } },
+    {
+      ...scope,
+      filters: { ...scope.filters, excludeIds: ["A403", "A406", "A405"], includeIds: ["A401", "A427"] },
+    },
     "detached",
     subject,
     now,
@@ -89,7 +94,7 @@ test("a custom comparison band narrows the chart without changing the broader ma
   const result = generateCma(scope, "detached", { ...subject, sizeBand: [3000, 3500] }, now);
   assert.equal(result.windows[1].all.sold, 5);
   assert.equal(result.windows[1].similar.sold, 2);
-  assert.deepEqual(result.comps.map((c) => c.id).sort(), ["A403", "A406"]);
+  assert.deepEqual(result.comps.map((c) => c.id).sort(), ["A403", "A405", "A406"]);
 });
 
 test("sold-only least squares is independent of the subject and price scenario", () => {
@@ -127,4 +132,33 @@ test("sold-only least squares is independent of the subject and price scenario",
     )?.subject.price,
     400000,
   );
+});
+
+test("CMA adds distinct sales beyond two years only when needed, stopping at six", () => {
+  sqlite.exec("SAVEPOINT more_sales");
+  try {
+    add("repeat", "407 PATTERSON BLVD SW", "2025-01-22", 1900000, 3677, "S", "2025-01-01");
+    add("five", "501 Patterson Boulevard SW", "2025-01-11", 2100000, 3350, "S", "2025-01-01");
+    add("six", "502 Patterson Boulevard SW", "2024-12-02", 2200000, 3300, "S", "2024-11-01");
+    add("extra", "503 Patterson Boulevard SW", "2024-11-01", 2300000, 3450, "S", "2024-10-01");
+    const d = generateCma(scope, "detached", subject, now);
+    assert.equal(d.comps.length, 6);
+    assert.deepEqual(
+      d.comps.slice(-2).map((c) => c.id),
+      ["five", "six"],
+    );
+    assert.equal(d.oldestSale, "2024-12-02");
+    assert.equal(d.olderCount, 3);
+    assert.equal(
+      d.months.reduce((sum, m) => sum + m.count, 0),
+      8,
+    );
+    for (let i = 1; i <= 6; i++) add("new" + i, i + " Street SW", "2026-12-01", 2000000, 3200 + i);
+    const recent = generateCma(scope, "detached", subject, now);
+    assert.equal(recent.comps.length, 6);
+    assert.equal(recent.olderCount, 0);
+    assert.equal(recent.oldestSale, recent.six);
+  } finally {
+    sqlite.exec("ROLLBACK TO more_sales; RELEASE more_sales");
+  }
 });
