@@ -211,15 +211,19 @@ export function CmaBuilder({
 }
 
 function SoldChart({ data, target }: { data: Cma; target: number | null }) {
-  const { comps, subject } = data;
-  const rate = target ? target / subject.sqft : null;
+  const { comps, subject, fit } = data;
+  const scenario = target ? target / subject.sqft : null;
+  const rate = fit && fit.subject.rate > 0 ? fit.subject.rate : null;
   const xs = [subject.sqft, ...comps.map((c) => c.sqft)];
-  const ys = [...comps.map((c) => c.rate), ...(rate ? [rate] : [])];
+  const ys = comps.map((c) => c.rate);
+  if (fit) ys.push(fit.left.rate, fit.right.rate);
+  if (rate) ys.push(rate);
+  if (scenario) ys.push(scenario);
   const domain = (values: number[]) => {
     const lo = Math.min(...values),
       hi = Math.max(...values);
     const margin = Math.max(5, (hi - lo) * 0.18, hi * 0.025);
-    return [Math.max(0, lo - margin), hi + margin];
+    return [lo < 0 ? lo - margin : Math.max(0, lo - margin), hi + margin];
   };
   const [left, right] = domain(xs);
   const [bottom, top] = domain(ys);
@@ -227,12 +231,13 @@ function SoldChart({ data, target }: { data: Cma; target: number | null }) {
   const y = (n: number) => 258 - ((n - bottom) / (top - bottom)) * 220;
   const sx = x(subject.sqft);
   const sy = rate ? y(rate) : 38;
+  const edge = fit && (subject.sqft < fit.left.sqft ? fit.left : fit.right);
   return (
     <svg
       viewBox="0 0 760 314"
       className="w-full min-w-[540px] print:max-h-[260px]"
       role="img"
-      aria-label="Sold price per square foot by above-grade size. Dotted guides locate the subject."
+      aria-label="Sold price per square foot by above-grade size. The solid line fits only sold homes. Dotted guides locate the subject at the fitted rate."
     >
       <text x="14" y="19" fill="currentColor" fontSize="13">
         Sold $ / sq. ft.
@@ -255,6 +260,27 @@ function SoldChart({ data, target }: { data: Cma; target: number | null }) {
       <text x="395" y="304" textAnchor="middle" fill="currentColor" fontSize="13">
         Above-grade area (sq. ft.)
       </text>
+      {fit && (
+        <line
+          x1={x(fit.left.sqft)}
+          y1={y(fit.left.rate)}
+          x2={x(fit.right.sqft)}
+          y2={y(fit.right.rate)}
+          stroke="#147a70"
+          strokeWidth="2.5"
+        />
+      )}
+      {fit?.outside && edge && rate && (
+        <line
+          x1={x(edge.sqft)}
+          y1={y(edge.rate)}
+          x2={sx}
+          y2={sy}
+          stroke="#147a70"
+          strokeWidth="2"
+          strokeDasharray="6 4"
+        />
+      )}
       <g stroke="#d36b22" strokeWidth="2.5" strokeDasharray="1 6" strokeLinecap="round">
         <line x1={sx} x2={sx} y1="38" y2="258" />
         {rate && <line x1="74" x2="720" y1={sy} y2={sy} />}
@@ -273,6 +299,11 @@ function SoldChart({ data, target }: { data: Cma; target: number | null }) {
       {rate && (
         <path d={`M${sx} ${sy - 10}l10 10 -10 10 -10 -10Z`} fill="#d36b22" stroke="white" strokeWidth="2" />
       )}
+      {scenario && (
+        <circle cx={sx} cy={y(scenario)} r="13" stroke="#64748b" fill="none" strokeWidth="2.5">
+          <title>Test sale price · {money(scenario)}/ft²</title>
+        </circle>
+      )}
       <text
         x={Math.max(145, sx)}
         y="19"
@@ -290,7 +321,9 @@ function SoldChart({ data, target }: { data: Cma; target: number | null }) {
 export function CmaReport({ data: d }: { data: Cma }) {
   const [price, setPrice] = useState("");
   const value = Number(price.replace(/[$,\s]/g, ""));
-  const target = !price.trim() ? d.estimate : value > 0 && value <= 100000000 ? value : null;
+  const scenario = value > 0 && value <= 100000000 ? value : null;
+  const fittedPrice = d.fit && d.fit.subject.rate > 0 ? d.fit.subject.rate * d.subject.sqft : null;
+  const target = price.trim() ? scenario : d.estimate;
   const peak = Math.max(1, ...d.months.map((m) => m.count));
   const years = [d.months.slice(0, 12), d.months.slice(12)];
   const rates = d.comps.map((c) => c.rate).sort((a, b) => a - b);
@@ -374,7 +407,7 @@ export function CmaReport({ data: d }: { data: Cma }) {
               /ft²
             </p>
           ) : (
-            <p className="print:hidden">Enter a positive price up to $100 million for a horizontal guide.</p>
+            <p className="print:hidden">Enter a positive price up to $100 million to plot a scenario.</p>
           )}
         </div>
       </div>
@@ -391,7 +424,39 @@ export function CmaReport({ data: d }: { data: Cma }) {
       <p className="text-muted-foreground">{[d.area, d.propertyType, ...d.filters].join(" · ")}</p>
       {d.comps.length ? (
         <div className="overflow-auto">
-          <SoldChart data={d} target={target} />
+          <div className="mb-2">
+            {d.fit ? (
+              <>
+                <strong className="text-teal-700 dark:text-teal-300">
+                  Line of best fit · {d.comps.length} sales
+                </strong>
+                {fittedPrice ? (
+                  <>
+                    {" "}
+                    · At {number(d.subject.sqft)} ft²,{" "}
+                    <strong>
+                      {money(d.fit.subject.rate)}/ft² · {money(fittedPrice)}
+                    </strong>
+                  </>
+                ) : (
+                  " · No positive fitted value at this size."
+                )}
+                {d.fit.outside &&
+                  " The subject is outside the sold size range. The dashed extension is an extrapolation."}
+                {d.comps.length < 5 && " Small sample. A single sale can shift this line substantially."}
+              </>
+            ) : (
+              "The line requires sales at two or more different sizes."
+            )}
+            {scenario && (
+              <p>
+                Open circle · Test price {money(scenario)}
+                {fittedPrice &&
+                  ` (${(Math.abs(scenario / fittedPrice - 1) * 100).toFixed(1)}% ${scenario >= fittedPrice ? "above" : "below"} the fit)`}
+              </p>
+            )}
+          </div>
+          <SoldChart data={d} target={scenario} />
           <table>
             <thead>
               <tr>
@@ -429,6 +494,12 @@ export function CmaReport({ data: d }: { data: Cma }) {
         band. Dotted guides show the subject. Review views, condition and lot differences before setting a price.
       </p>
       <section className="cma-next space-y-4">
+        {d.featureData && d.featureData.known < d.featureData.total && (
+          <p className="font-medium">
+            Partial feature history · {d.featureData.known} of {d.featureData.total} otherwise eligible sales have
+            recorded feature details. Filters can undercount older sales.
+          </p>
+        )}
         <h3 className="text-xl font-semibold">Sales volume · {d.subject.address}</h3>
         <p>
           {d.start} through {d.end} · {d.active} active homes of similar size · Pillar 9
