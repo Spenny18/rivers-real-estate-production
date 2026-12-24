@@ -212,43 +212,47 @@ export function CmaBuilder({
 
 function SoldChart({ data, target }: { data: Cma; target: number | null }) {
   const { comps, subject, fit } = data;
-  const scenario = target ? target / subject.sqft : null;
-  const rate = fit && fit.subject.rate > 0 ? fit.subject.rate : null;
+  const fitted = fit && fit.subject.price > 0 ? fit.subject.price : null;
   const xs = [subject.sqft, ...comps.map((c) => c.sqft)];
-  const ys = comps.map((c) => c.rate);
-  if (fit) ys.push(fit.left.rate, fit.right.rate);
-  if (rate) ys.push(rate);
-  if (scenario) ys.push(scenario);
-  const domain = (values: number[]) => {
-    const lo = Math.min(...values),
-      hi = Math.max(...values);
-    const margin = Math.max(5, (hi - lo) * 0.18, hi * 0.025);
-    return [lo < 0 ? lo - margin : Math.max(0, lo - margin), hi + margin];
+  const min = Math.min(...xs);
+  const max = Math.max(...xs);
+  const margin = Math.max(5, (max - min) * 0.16);
+  const left = Math.max(0, min - margin);
+  const right = max + margin;
+  const prices = comps.map((c) => c.sale);
+  if (target) prices.push(target);
+  // Extend the sold-only regression to both plot edges without re-fitting it.
+  const line = fit && {
+    start: fit.left.price + fit.slope * (left - fit.left.sqft),
+    end: fit.right.price + fit.slope * (right - fit.right.sqft),
   };
-  const [left, right] = domain(xs);
-  const [bottom, top] = domain(ys);
-  const x = (n: number) => 74 + ((n - left) / (right - left)) * 646;
+  if (line) prices.push(line.start, line.end);
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  const padding = Math.max((high - low) * 0.12, high * 0.025);
+  const bottom = low < 0 ? low - padding : Math.max(0, low - padding);
+  const top = high + padding;
+  const x = (n: number) => 96 + ((n - left) / (right - left)) * 624;
   const y = (n: number) => 258 - ((n - bottom) / (top - bottom)) * 220;
   const sx = x(subject.sqft);
-  const sy = rate ? y(rate) : 38;
-  const edge = fit && (subject.sqft < fit.left.sqft ? fit.left : fit.right);
+  const sy = fitted ? y(fitted) : 38;
   return (
     <svg
       viewBox="0 0 760 314"
       className="w-full min-w-[540px] print:max-h-[260px]"
       role="img"
-      aria-label="Sold price per square foot by above-grade size. The solid line fits only sold homes. Dotted guides locate the subject at the fitted rate."
+      aria-label="Sale price in Canadian dollars by above-grade square footage. The line fits comparable sales only. Dotted guides locate the subject at its fitted sale price."
     >
       <text x="14" y="19" fill="currentColor" fontSize="13">
-        Sold $ / sq. ft.
+        Sale price (CAD)
       </text>
       {[0, 1, 2, 3, 4].map((i) => {
         const a = bottom + ((top - bottom) * i) / 4,
           b = left + ((right - left) * i) / 4;
         return (
           <g key={i} fill="currentColor" fontSize="12">
-            <line x1="74" x2="720" y1={y(a)} y2={y(a)} stroke="currentColor" opacity=".14" />
-            <text x="64" y={y(a) + 4} textAnchor="end">
+            <line x1="96" x2="720" y1={y(a)} y2={y(a)} stroke="currentColor" opacity=".14" />
+            <text x="86" y={y(a) + 4} textAnchor="end">
               {money(a)}
             </text>
             <text x={x(b)} y="278" textAnchor="middle">
@@ -257,62 +261,42 @@ function SoldChart({ data, target }: { data: Cma; target: number | null }) {
           </g>
         );
       })}
-      <text x="395" y="304" textAnchor="middle" fill="currentColor" fontSize="13">
+      <text x="408" y="304" textAnchor="middle" fill="currentColor" fontSize="13">
         Above-grade area (sq. ft.)
       </text>
-      {fit && (
-        <line
-          x1={x(fit.left.sqft)}
-          y1={y(fit.left.rate)}
-          x2={x(fit.right.sqft)}
-          y2={y(fit.right.rate)}
-          stroke="#147a70"
-          strokeWidth="2.5"
-        />
-      )}
-      {fit?.outside && edge && rate && (
-        <line
-          x1={x(edge.sqft)}
-          y1={y(edge.rate)}
-          x2={sx}
-          y2={sy}
-          stroke="#147a70"
-          strokeWidth="2"
-          strokeDasharray="6 4"
-        />
-      )}
+      {line && <line x1="96" y1={y(line.start)} x2="720" y2={y(line.end)} stroke="#147a70" strokeWidth="2.5" />}
       <g stroke="#d36b22" strokeWidth="2.5" strokeDasharray="1 6" strokeLinecap="round">
         <line x1={sx} x2={sx} y1="38" y2="258" />
-        {rate && <line x1="74" x2="720" y1={sy} y2={sy} />}
+        {fitted && <line x1="96" x2="720" y1={sy} y2={sy} />}
       </g>
       {comps.map((c, i) => (
         <g key={c.id}>
           <title>
-            {c.address} · {money(c.sale)} · {money(c.rate)}/sq. ft.
+            {c.address} · {money(c.sale)} · {money(c.sale)}/sq. ft.
           </title>
-          <circle cx={x(c.sqft)} cy={y(c.rate)} r="11" fill="#09695e" stroke="white" />
-          <text x={x(c.sqft)} y={y(c.rate) + 4} textAnchor="middle" fontSize="12" fill="white">
+          <circle cx={x(c.sqft)} cy={y(c.sale)} r="11" fill="#09695e" stroke="white" />
+          <text x={x(c.sqft)} y={y(c.sale) + 4} textAnchor="middle" fontSize="12" fill="white">
             {i + 1}
           </text>
         </g>
       ))}
-      {rate && (
+      {fitted && (
         <path d={`M${sx} ${sy - 10}l10 10 -10 10 -10 -10Z`} fill="#d36b22" stroke="white" strokeWidth="2" />
       )}
-      {scenario && (
-        <circle cx={sx} cy={y(scenario)} r="13" stroke="#64748b" fill="none" strokeWidth="2.5">
-          <title>Test sale price · {money(scenario)}/ft²</title>
+      {target && (
+        <circle cx={sx} cy={y(target)} r="13" stroke="#64748b" fill="none" strokeWidth="2.5">
+          <title>Test sale price · {money(target)}</title>
         </circle>
       )}
       <text
-        x={Math.max(145, sx)}
+        x={Math.max(155, sx)}
         y="19"
         fill="#bf6020"
         textAnchor={sx > 610 ? "end" : sx < 240 ? "start" : "middle"}
         fontSize="13"
         fontWeight="bold"
       >
-        Subject · {number(subject.sqft)} ft² {rate && "· " + money(rate) + "/ft²"}
+        Subject · {number(subject.sqft)} ft² {fitted && "· " + money(fitted)}
       </text>
     </svg>
   );
@@ -322,7 +306,7 @@ export function CmaReport({ data: d }: { data: Cma }) {
   const [price, setPrice] = useState("");
   const value = Number(price.replace(/[$,\s]/g, ""));
   const scenario = value > 0 && value <= 100000000 ? value : null;
-  const fittedPrice = d.fit && d.fit.subject.rate > 0 ? d.fit.subject.rate * d.subject.sqft : null;
+  const fittedPrice = d.fit && d.fit.subject.price > 0 ? d.fit.subject.price : null;
   const target = price.trim() ? scenario : d.estimate;
   const peak = Math.max(1, ...d.months.map((m) => m.count));
   const years = [d.months.slice(0, 12), d.months.slice(12)];
@@ -433,16 +417,13 @@ export function CmaReport({ data: d }: { data: Cma }) {
                 {fittedPrice ? (
                   <>
                     {" "}
-                    · At {number(d.subject.sqft)} ft²,{" "}
-                    <strong>
-                      {money(d.fit.subject.rate)}/ft² · {money(fittedPrice)}
-                    </strong>
+                    · At {number(d.subject.sqft)} ft², <strong>{money(fittedPrice)}</strong>
                   </>
                 ) : (
                   " · No positive fitted value at this size."
                 )}
                 {d.fit.outside &&
-                  " The subject is outside the sold size range. The dashed extension is an extrapolation."}
+                  " The subject is outside the sold size range. The fitted price is an extrapolation."}
                 {d.comps.length < 5 && " Small sample. A single sale can shift this line substantially."}
               </>
             ) : (
