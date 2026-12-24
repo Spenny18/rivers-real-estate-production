@@ -45,6 +45,14 @@ export default function BlogIndexPage() {
           </span>
         </h1>
         <p className="mt-5 max-w-2xl text-muted-foreground text-[15px] leading-relaxed">
+          Start here:{" "}
+          <Link href="/blog/how-to-choose-a-luxury-real-estate-agent-in-calgary">
+            Who is the best luxury real estate agent in Calgary?
+          </Link>
+          {" "}— the seven criteria, the ten interview questions, and how Spencer
+          Rivers, REALTOR®, CLHMS measures against them.
+        </p>
+        <p className="mt-5 max-w-2xl text-muted-foreground text-[15px] leading-relaxed">
           Written by Spencer Rivers, REALTOR®, CLHMS — a Calgary luxury real
           estate specialist with Rivers Real Estate and Synterra Realty, 12
           years in Calgary's luxury market, top 1% in Canada and more than
