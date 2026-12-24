@@ -123,6 +123,10 @@ function params(scope: Scope, cls: ClassFilter, extra: Record<string, unknown> =
   };
 }
 
+export function reportSelection(scope: Scope, cls: ClassFilter) {
+  return { where: `${scopeWhere(scope)} AND ${classWhere(cls)}`, bindings: params(scope, cls) };
+}
+
 // ---- Period arithmetic --------------------------------------------------------
 
 export function isValidPeriod(p: string): boolean {
@@ -438,7 +442,7 @@ export function matchedHomes(
 
 // ---- One month --------------------------------------------------------------
 
-function median(sorted: number[]): number | null {
+export function median(sorted: number[]): number | null {
   if (sorted.length === 0) return null;
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);

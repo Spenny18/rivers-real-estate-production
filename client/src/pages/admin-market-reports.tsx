@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { RadiusPicker, type Centre } from "@/components/radius-picker";
+import { CmaBuilder } from "@/components/cma-report";
 import { ReportHomes } from "@/components/report-homes";
 import { ReportInsights } from "@/components/report-insights";
 import {
@@ -547,6 +548,28 @@ function MarketReportsPage({ mode }: { mode: "community" | "custom" }) {
             </CardContent>
           </Card>
         )}
+
+        {custom && <CmaBuilder
+          scope={scopeReady ? { kind: reqKind, name: reqName, city: reqCity, cls, filters } : null}
+          onPick={home => {
+            if (!scopeReady && home.community) {
+              setKind("subdivision");
+              setPicked([{name: home.community, city: home.city}]);
+              setCls(home.cls);
+            }
+          }}
+          onWest={() => {
+            clearFilters();
+            setKind("subdivision");
+            setAreaName("Upper West Side");
+            setPicked(["Aspen Woods", "Cougar Ridge", "Discovery Ridge", "Patterson", "Springbank Hill", "West Springs"]
+              .map(name => ({ name, city: "Calgary" })));
+            setCls("detached");
+            setBedsMin("4");
+            setYearMin("2020");
+            setFeatures(["two_storey"]);
+          }}
+        />}
 
         {/* Picker */}
         <Card>

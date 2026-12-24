@@ -16,6 +16,7 @@ import {
   renderInfographic,
   sameMonthLastYear,
 } from "./market-report";
+import { findSubjects, generateCma, subjectSchema } from "./cma";
 import { insightsFor } from "./report-insights";
 import { CLASS_LABEL, PROPERTY_CLASSES, listScopes, matchSummary, matchedHomes, series, type ClassFilter } from "./market-stats";
 import { FEATURES, GARAGE_LABEL, describeFilters, withoutMap } from "./report-filters";
@@ -126,6 +127,18 @@ export function registerMarketRoutes(app: Express, deps: { requireAuth: Middlewa
     } catch (e: any) {
       res.status(502).json({ message: e?.message ?? "Couldn't read that description." });
     }
+  });
+
+  app.get("/api/admin/market/cma/subjects", requireAuth, (req, res) => {
+    res.set("Cache-Control", "no-store").json(findSubjects(String(req.query.q ?? "")));
+  });
+
+  app.post("/api/admin/market/cma", requireAuth, (req, res) => {
+    const parsed = parseReportRequest(req.body ?? {});
+    if ("error" in parsed) return res.status(400).json({ message: parsed.error });
+    const subject = subjectSchema.safeParse(req.body?.subject);
+    if (!subject.success) return res.status(400).json({ message: "Check the address, above-grade area, beds, year and comparable size limits." });
+    res.set("Cache-Control", "no-store").json(generateCma(scopeFor(parsed), parsed.cls, subject.data));
   });
 
   /** Addresses (and communities) with coordinates, for a radius report's centre. */
